@@ -10,12 +10,14 @@ import {
   StreamServer,
 } from '../types/media';
 import {
+  cleanScrapedItemTitle,
   extractBackgroundImageUrl,
   extractCleanEnglishTitleCandidate,
   extractImdbIdFromText,
   extractJsonLdImageUrl,
   extractJsonLdNodes,
   inferEffectiveYear,
+  isBrandOnlyTitle,
   isJunkImageCandidate,
   isLowTrustScrapedPosterUrl,
   parseSrcsetBestUrl,
@@ -299,8 +301,8 @@ function isBlockedHost(hostname) {
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
   'Access-Control-Expose-Headers':
     'X-Final-Url, X-Upstream-Status, X-Upstream-X-Frame-Options, X-Upstream-CSP, X-Proxy-Worker',
   'X-Proxy-Worker': 'rahaltv-v3',
@@ -445,21 +447,43 @@ export default {
     }
 
     try {
+      const incomingMethod = (request.method || 'GET').toUpperCase();
+      const forwardMethod = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(incomingMethod)
+        ? incomingMethod
+        : 'GET';
+      const upstreamHeaders = new Headers({
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+        Accept:
+          request.headers.get('Accept') ||
+          'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
+        'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
+        'Upgrade-Insecure-Requests': '1',
+        Referer: \`\${parsedTarget.origin}/\`,
+        Origin: parsedTarget.origin,
+      });
+      const incomingContentType = request.headers.get('content-type');
+      if (incomingContentType && forwardMethod !== 'GET' && forwardMethod !== 'HEAD') {
+        upstreamHeaders.set('Content-Type', incomingContentType);
+      }
+      const xRequestedWith = request.headers.get('X-Requested-With');
+      if (xRequestedWith) {
+        upstreamHeaders.set('X-Requested-With', xRequestedWith);
+      }
+
+      const requestBody =
+        forwardMethod === 'GET' || forwardMethod === 'HEAD'
+          ? undefined
+          : await request.arrayBuffer();
+
       const upstream = await fetch(parsedTarget.toString(), {
-        method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+        method: forwardMethod,
         redirect: 'follow',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-          Accept:
-            'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
-          'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
-          'Upgrade-Insecure-Requests': '1',
-          Referer: \`\${parsedTarget.origin}/\`,
-        },
+        headers: upstreamHeaders,
+        ...(requestBody && requestBody.byteLength > 0 ? { body: requestBody } : {}),
       });
 
-      const body = request.method === 'HEAD' ? null : await upstream.arrayBuffer();
+      const body = forwardMethod === 'HEAD' ? null : await upstream.arrayBuffer();
       const contentType = upstream.headers.get('content-type') || 'text/html; charset=utf-8';
       const upstreamXFrame = upstream.headers.get('x-frame-options') || '';
       const upstreamCsp = upstream.headers.get('content-security-policy') || '';
@@ -469,7 +493,10 @@ export default {
           ...CORS_HEADERS,
           'Content-Type': contentType,
           'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'public, max-age=120, stale-while-revalidate=300',
+          'Cache-Control':
+            forwardMethod !== 'GET'
+              ? 'no-store'
+              : 'public, max-age=120, stale-while-revalidate=300',
           'X-Final-Url': upstream.url || parsedTarget.toString(),
           'X-Upstream-Status': String(upstream.status),
           ...(upstreamXFrame ? { 'X-Upstream-X-Frame-Options': upstreamXFrame } : {}),
@@ -653,30 +680,43 @@ export function isLikelyNonVideoWebsiteUrl(rawUrl: string, sourceOrigin?: string
 function hasRealVideoPlayerMarkupBrowser(snippet: string): boolean {
   if (!snippet) return false;
   if (
-    /<video\b|<source\b[^>]+src=|\.mp4\b|\.m3u8\b|jwplayer\s*\(|videojs\s*\(|new\s+Plyr\b|Hls\.isSupported|Clappr\.Player|Artplayer|DPlayer|sources\s*:\s*\[/i.test(
+    /<video\b|<source\b[^>]+src=|jwplayer\s*\(|videojs\s*\(|new\s+Plyr\b|Hls\.isSupported|Clappr\.Player|Artplayer|DPlayer|sources\s*:\s*\[|eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k/i.test(
       snippet
     )
   ) {
     return true;
   }
+  const hasStreamFileInMediaAttr = /(?:src|file|source)\s*[:=]\s*["'][^"']+\.(?:mp4|m3u8|mpd)(?:\?[^"']*)?["']/i.test(
+    snippet
+  );
+  if (hasStreamFileInMediaAttr) return true;
+
   const nestedIframeSrc = snippet.match(/<iframe[^>]+src=["'](https?:\/\/[^"']+)["']/i)?.[1];
-  if (nestedIframeSrc && !isLikelyNonVideoWebsiteUrl(nestedIframeSrc)) {
+  if (
+    nestedIframeSrc &&
+    !isLikelyNonVideoWebsiteUrl(nestedIframeSrc) &&
+    /(?:embed|player|vid|stream|dood|uqload|filemoon|streamtape|vidmoly|ok\.ru|vk\.com|mail\.ru)/i.test(
+      nestedIframeSrc
+    )
+  ) {
     return true;
   }
   return false;
 }
 
-function isWebsiteHomepageHtmlBrowser(finalUrl: string, snippet: string): boolean {
+export function isWebsiteHomepageHtmlBrowser(finalUrl: string, snippet: string): boolean {
   if (finalUrl && isLikelyNonVideoWebsiteUrl(finalUrl)) return true;
   if (!snippet || hasRealVideoPlayerMarkupBrowser(snippet)) return false;
 
   if (
-    /<title>[^<]*(?:الصفحة\s*الرئيسية|الرئيسية\s*[-|–]|لاروزا|Larooza|موقع\s*فيديو|ماي\s*سيما|اكوام|أكوام|أفلام\s*و?مسلسلات)[^<]*<\/title>/i.test(
+    /<title>[^<]*(?:الصفحة\s*الرئيسية|الرئيسية\s*[-|–]|لاروزا|Larooza|موقع\s*فيديو|ماي\s*سيما|MYCIMA|توب\s*سيما|TopCinema|اكوام|أكوام|أفلام\s*و?مسلسلات|مشاهدة\s+افلام\s+و\s*مسلسلات)[^<]*<\/title>/i.test(
       snippet
     ) ||
-    /الصفحة\s*الرئيسية/i.test(snippet) ||
-    (/<nav\b/i.test(snippet) &&
-      /(?:أضيف\s*حديث[اًا]|اضيف\s*حديث[اًا]|مسلسلات\s*رمضان|برامج\s*تلفزيونية)/i.test(snippet)) ||
+    /الصفحة\s*الرئيسية|دخول\s*نادي\s*السيما|شائع\s*في\s*ماي\s*سيما/i.test(snippet) ||
+    (/(?:<nav\b|<aside\b|<header\b)/i.test(snippet) &&
+      /(?:أضيف\s*حديث[اًا]|اضيف\s*حديث[اًا]|مسلسلات\s*رمضان|برامج\s*تلفزيونية|افلام\s*ماي\s*سيما|مسلسلات\s*ماي\s*سيما|MYCIMA|TopCinema|عروض\s*مصارعة)/i.test(
+        snippet
+      )) ||
     (/placeholder=["'][^"']*(?:ابحث|بحث|search)[^"']*["']/i.test(snippet) &&
       /(?:مسلسلات|أفلام|افلام)/i.test(snippet))
   ) {
@@ -684,9 +724,9 @@ function isWebsiteHomepageHtmlBrowser(finalUrl: string, snippet: string): boolea
   }
 
   // Full web pages with nav/header/footer + multiple navigation links and zero video markup
-  const hasFullChrome = /<header\b/i.test(snippet) && /<footer\b/i.test(snippet);
+  const hasFullChrome = /<header\b/i.test(snippet) && /<(?:footer|nav|aside)\b/i.test(snippet);
   const navLinksCount = (snippet.match(/<a\b[^>]+href=/gi) || []).length;
-  if (hasFullChrome && navLinksCount >= 10) {
+  if (hasFullChrome && navLinksCount >= 8) {
     return true;
   }
 
@@ -1024,18 +1064,64 @@ export function parseHtmlToMediaWithHintsBrowser(
     }
   });
 
-  // 2. Title
-  const ogTitle = cleanText(doc.querySelector('meta[property="og:title"]')?.getAttribute('content'));
-  const h1Title = cleanText(doc.querySelector('h1')?.textContent);
-  const docTitle = cleanText(doc.querySelector('title')?.textContent);
-  const rawTitle = jsonLdTitle || h1Title || ogTitle || docTitle || 'عمل مستورد جديد';
-  const title = rawTitle
-    .replace(/\s*[-|–]\s*(مشاهدة|تحميل|أون لاين|اون لاين|بجودة عالية|مترجم).*$/i, '')
-    .trim()
-    .slice(0, 200);
+  // 2. Title (exclude site header/logo chrome h1 tags like "توب سينما TopCinema")
+  const TITLE_CHROME_EXCLUSION_SEL =
+    'header, nav, footer, aside, .navbar, .topbar, .site-header, .header, .brand, .logo, .site-title, [class*="logo"], [id*="logo"]';
+  const pickNonChromeTitle = (selector: string): string => {
+    const els = Array.from(doc.querySelectorAll(selector));
+    for (const el of els) {
+      if (el.closest(TITLE_CHROME_EXCLUSION_SEL)) continue;
+      const cleaned = cleanScrapedItemTitle(cleanText(el.textContent), sourceUrl);
+      if (cleaned) return cleaned;
+    }
+    return '';
+  };
 
-  const cleanEnglish = extractCleanEnglishTitleCandidate(rawTitle);
-  const englishTitle = cleanEnglish || title;
+  const ogTitle = cleanText(doc.querySelector('meta[property="og:title"]')?.getAttribute('content'));
+  const contentH1Title =
+    pickNonChromeTitle(
+      '.single-title, main h1, article h1, .entry-title, [itemprop="name"], .movie-title h1, .title-box h1, .post-title, h1.Title, .InfoBox h1, .Title--Single'
+    ) || pickNonChromeTitle('h1');
+  const docTitle = cleanText(doc.querySelector('title')?.textContent);
+
+  const deriveSlugFallbackTitle = (rawUrl: string): string => {
+    try {
+      const segs = decodeURIComponent(new URL(rawUrl).pathname)
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const last = segs[segs.length - 1] || '';
+      if (!last || /^(?:index|home|watch|play|movie|series)$/i.test(last)) return '';
+      const humanized = last.replace(/[-_]+/g, ' ').replace(/\.(?:html?|php)$/i, '').trim();
+      const cleaned = cleanScrapedItemTitle(humanized, rawUrl);
+      return cleaned;
+    } catch {
+      return '';
+    }
+  };
+
+  const candidateTitles = [
+    jsonLdTitle,
+    contentH1Title,
+    ogTitle,
+    docTitle,
+  ]
+    .map((cand) => cleanScrapedItemTitle(cand, sourceUrl))
+    .filter(Boolean);
+
+  const rawTitle = candidateTitles[0] || deriveSlugFallbackTitle(sourceUrl) || 'عمل مستورد جديد';
+  const title = rawTitle.slice(0, 200);
+
+  const cleanEnglish = extractCleanEnglishTitleCandidate(
+    [jsonLdTitle, contentH1Title, ogTitle, docTitle, title].find((c) => !isBrandOnlyTitle(c, sourceUrl)) ||
+      title
+  );
+  const englishTitle =
+    cleanEnglish && !isBrandOnlyTitle(cleanEnglish, sourceUrl)
+      ? cleanEnglish
+      : !isBrandOnlyTitle(title, sourceUrl)
+        ? title
+        : '';
 
   // 3. Separate Poster (2:3) & Landscape Backdrop (16:9)
   const rawOgImage = upgradeKnownImageUrlScraper(
@@ -1247,7 +1333,7 @@ export function parseHtmlToMediaWithHintsBrowser(
   });
   const titleOnlySeriesCue =
     /(?:^|\s)(?:مسلسل|الموسم|موسم\s*\d+|الحلقة\s*\d+|حلقات)(?:\s|$)|\b(?:S\d{1,2}E\d{1,2}|Season\s*\d+)\b/i.test(
-      `${rawTitle} ${h1Title}`
+      `${rawTitle} ${contentH1Title}`
     );
 
   if (/مصارعة|wwe|wrestlemania|raw|smackdown/i.test(rawTitle + ' ' + categories.join(' '))) {
@@ -2105,12 +2191,12 @@ export function parseHtmlToMediaWithHintsBrowser(
     });
   }
 
-  const currentEpMatch = normalizeArabicDigits(`${rawTitle} ${h1Title}`).match(
+  const currentEpMatch = normalizeArabicDigits(`${rawTitle} ${contentH1Title}`).match(
     /(?:الحلقة|حلقة|Episode|Ep\.?)\s*#?(\d{1,3})/i
   );
   if (currentEpMatch && sourceUrl) {
     const currNum = Number(currentEpMatch[1]);
-    const currSeasonNum = forcedSeasonNum || parseBrowserSeasonNumber(`${rawTitle} ${h1Title}`, 1);
+    const currSeasonNum = forcedSeasonNum || parseBrowserSeasonNumber(`${rawTitle} ${contentH1Title}`, 1);
     const bucket = seasonsAccumulator.get(currSeasonNum);
     if (currNum > 0 && bucket && bucket.episodes.size > 0 && !bucket.episodes.has(currNum)) {
       addEpisodeToSeason(
@@ -2576,6 +2662,66 @@ export async function fetchViaBrowserOrCorsRelay(
   }
 
   return { ok: false, status: lastStatus || 502, text: '' };
+}
+
+export async function postViaBrowserOrCorsRelay(
+  targetUrl: string,
+  options: {
+    body?: string;
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+  } = {}
+): Promise<{ ok: boolean; status: number; text: string; finalUrl?: string }> {
+  const timeoutMs = options.timeoutMs ?? 8000;
+  const customBase = getCustomApiBaseUrl();
+  const baseHeaders: Record<string, string> = {
+    ...(options.headers || {}),
+  };
+
+  if (customBase) {
+    try {
+      const workerUrl = `${customBase}/?url=${encodeURIComponent(targetUrl)}`;
+      const res = await fetchWithTimeout(workerUrl, timeoutMs, {
+        method: 'POST',
+        headers: baseHeaders,
+        ...(options.body !== undefined ? { body: options.body } : {}),
+      });
+      if (res.ok) {
+        const text = await res.text();
+        const finalUrl = res.headers.get('X-Final-Url') || targetUrl;
+        if (!isChallengeOrErrorHtml(text)) {
+          return { ok: true, status: res.status, text, finalUrl };
+        }
+      }
+    } catch {
+      // Fall back to direct POST when worker fails or isn't configured
+    }
+  }
+
+  const isMixedContent =
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    targetUrl.startsWith('http://');
+
+  if (!isMixedContent) {
+    try {
+      const res = await fetchWithTimeout(targetUrl, timeoutMs, {
+        method: 'POST',
+        headers: baseHeaders,
+        ...(options.body !== undefined ? { body: options.body } : {}),
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (!isChallengeOrErrorHtml(text)) {
+          return { ok: true, status: res.status, text, finalUrl: res.url || targetUrl };
+        }
+      }
+    } catch {
+      // Expected if target blocks cross-origin POST without CORS
+    }
+  }
+
+  return { ok: false, status: 502, text: '' };
 }
 
 interface BloggerFeedJson {
@@ -3222,16 +3368,16 @@ export async function resolveDynamicSiteServersBrowser(
     });
   };
 
-  // 1. TopCinema Ajaxat/Single/Server.php (direct browser fetch if CORS permits)
+  // 1. TopCinema Ajaxat/Single/Server.php (routes through Cloudflare Worker POST when configured, or direct fetch)
   const tcBatch = extractTopCinemaAjaxServerRequests(html, pageUrl);
   if (tcBatch && tcBatch.items.length > 0) {
     try {
       const host = new URL(tcBatch.endpoint).hostname;
       if (!isBlockedHost(host)) {
-        for (const item of tcBatch.items.slice(0, 12)) {
+        for (const item of tcBatch.items.slice(0, 14)) {
           try {
-            const res = await fetchWithTimeout(tcBatch.endpoint, 6000, {
-              method: 'POST',
+            const res = await postViaBrowserOrCorsRelay(tcBatch.endpoint, {
+              timeoutMs: 7000,
               headers: {
                 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
                 'X-Requested-With': 'XMLHttpRequest',
@@ -3239,13 +3385,13 @@ export async function resolveDynamicSiteServersBrowser(
               body: `id=${encodeURIComponent(item.id)}&i=${encodeURIComponent(item.serverIndex)}`,
             });
             if (!res.ok) continue;
-            const body = await res.text();
+            const body = res.text;
             const srcMatch = body.match(/src\s*=\s*["']([^"']+)["']/i);
             const direct = body.trim().match(/^(https?:\/\/[^\s"'<>]+)$/i)?.[1];
             if (srcMatch?.[1]) pushDyn(srcMatch[1], item.name);
             else if (direct) pushDyn(direct, item.name);
           } catch {
-            // ignore CORS/network errors in static browser mode
+            // ignore CORS/network errors
           }
         }
       }
@@ -3254,19 +3400,19 @@ export async function resolveDynamicSiteServersBrowser(
     }
   }
 
-  // 2. AnimeLuxe mirai-signal/v1/.../resolve (empty POST)
+  // 2. AnimeLuxe mirai-signal/v1/.../resolve (empty POST via Worker or direct)
   const alBatch = extractAnimeLuxeResolveRequests(html, pageUrl);
   if (alBatch && alBatch.items.length > 0 && out.length === 0) {
-    for (const item of alBatch.items.slice(0, 12)) {
+    for (const item of alBatch.items.slice(0, 14)) {
       try {
         const host = new URL(item.endpoint).hostname;
         if (isBlockedHost(host)) continue;
-        const res = await fetchWithTimeout(item.endpoint, 6000, {
-          method: 'POST',
+        const res = await postViaBrowserOrCorsRelay(item.endpoint, {
+          timeoutMs: 7000,
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) continue;
-        const json = (await res.json()) as {
+        const json = JSON.parse(res.text) as {
           streams?: Array<{ url?: string }>;
           fallback?: { url?: string };
           url?: string;
@@ -3275,7 +3421,7 @@ export async function resolveDynamicSiteServersBrowser(
         const u = json?.streams?.[0]?.url || json?.fallback?.url || json?.url || '';
         if (u) pushDyn(u, json?.provider || item.name, item.quality);
       } catch {
-        // ignore CORS/network errors
+        // ignore CORS/network/JSON errors
       }
     }
   }
@@ -3318,13 +3464,18 @@ export async function scrapeFullItemInBrowser(
       if (!watchRes.ok || watchRes.text.length < 40) continue;
 
       const watchParsed = parseHtmlToMediaWithHintsBrowser(watchRes.text, current.url);
+      const watchDynamic =
+        watchParsed.media.servers.length === 0
+          ? await resolveDynamicSiteServersBrowser(watchRes.text, current.url, media.quality)
+          : [];
       if (!media.trailerUrl && watchParsed.media.trailerUrl) {
         media.trailerUrl = watchParsed.media.trailerUrl;
       }
-      if (watchParsed.media.servers.length > 0) {
+      const watchCombined = [...watchDynamic, ...watchParsed.media.servers];
+      if (watchCombined.length > 0) {
         const merged = [...media.servers];
         const seen = new Set(merged.map((s) => s.url));
-        for (const srv of watchParsed.media.servers) {
+        for (const srv of watchCombined) {
           if (srv.url && !seen.has(srv.url)) {
             merged.push(srv);
             seen.add(srv.url);
@@ -3407,12 +3558,12 @@ export async function scrapeFullItemInBrowser(
           const res = await fetchViaBrowserOrCorsRelay(targetFetchUrl, 7500);
           if (res.ok) formText = res.text;
         } else {
-          const res = await fetchWithTimeout(wf.action, 7000, {
-            method: 'POST',
+          const res = await postViaBrowserOrCorsRelay(wf.action, {
+            timeoutMs: 7500,
             headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
             body: qs.toString(),
           });
-          if (res.ok) formText = await res.text();
+          if (res.ok) formText = res.text;
         }
         if (formText.length > 40) {
           const fParsed = parseHtmlToMediaWithHintsBrowser(formText, targetFetchUrl);
@@ -3431,10 +3582,10 @@ export async function scrapeFullItemInBrowser(
     }
   }
 
-  // Step 2c: Attempt WordPress AJAX / TWatch.php when direct/CORS allows it
+  // Step 2c: Attempt WordPress AJAX / TWatch.php via Cloudflare Worker POST or direct CORS
   if (collectedWpAjaxPosts.length > 0 && media.servers.length < 20) {
     const seen = new Set(media.servers.map((s) => s.url));
-    for (const item of collectedWpAjaxPosts.slice(0, 10)) {
+    for (const item of collectedWpAjaxPosts.slice(0, 12)) {
       try {
         const u = new URL(item.endpoint);
         if (isBlockedHost(u.hostname)) continue;
@@ -3448,13 +3599,16 @@ export async function scrapeFullItemInBrowser(
           if (item.nume) bodyParams.set('nume', item.nume);
           if (item.type) bodyParams.set('type', item.type);
         }
-        const res = await fetchWithTimeout(item.endpoint, 6000, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+        const res = await postViaBrowserOrCorsRelay(item.endpoint, {
+          timeoutMs: 6500,
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
           body: bodyParams.toString(),
         });
         if (!res.ok) continue;
-        const txt = await res.text();
+        const txt = res.text;
         if (!txt || txt.length < 10) continue;
         let candHtml = txt;
         try {
@@ -3487,7 +3641,7 @@ export async function scrapeFullItemInBrowser(
     }
   }
 
-  const skipExternal = Boolean(options?.skipExternalEnrichment || options?.skipEpisodeCrawl);
+  const skipExternal = Boolean(options?.skipExternalEnrichment);
 
   const [filteredServers, fallbackTrailer, resolvedImages, resolvedRating, resolvedCast] =
     await Promise.all([
@@ -3994,7 +4148,15 @@ export async function scrapeSingleInBrowser(params: {
     const effectiveUrl = (url && url.trim()) || canonicalInHtml || '';
     const parsedHtml = parseHtmlToMediaWithHintsBrowser(rawHtml, effectiveUrl);
     const extracted = parsedHtml.media;
-    extracted.servers = extracted.servers.filter((s) => s.url && !isLikelyNonVideoWebsiteUrl(s.url));
+    let rawOrigin = '';
+    try {
+      if (effectiveUrl) rawOrigin = new URL(effectiveUrl).origin;
+    } catch {
+      rawOrigin = '';
+    }
+    extracted.servers = await verifyScrapedServersInBrowser(extracted.servers, rawOrigin, {
+      skipRemoteProbe: false,
+    });
     const [trailer, resolvedImgs, resolvedRating, resolvedCast] = await Promise.all([
       extracted.trailerUrl
         ? Promise.resolve(extracted.trailerUrl)

@@ -145,3 +145,48 @@ test('cloudflare-worker returns JSON 404 for unhandled /api/* routes instead of 
   assert.equal(pageRes.status, 200);
   assert.equal(assetsFetchCalled, true);
 });
+
+test('cloudflare-worker forwards POST requests, form bodies, and XMLHttpRequest headers for ?url= proxy targets', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedMethod = '';
+  let capturedBody = '';
+  let capturedContentType = '';
+  let capturedXrw = '';
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    capturedMethod = String(init?.method || '');
+    const headers = new Headers(init?.headers);
+    capturedContentType = headers.get('content-type') || '';
+    capturedXrw = headers.get('x-requested-with') || '';
+    capturedBody = init?.body ? new TextDecoder().decode(init.body as ArrayBuffer) : '';
+    return new Response('<iframe src="https://vidmoly.to/embed-ok.html"></iframe>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const req = new Request(
+      'https://rahaaltv-v1.rahaal712.workers.dev/?url=' +
+        encodeURIComponent('https://topcinemaa.here/wp-content/themes/Movies2023/Ajaxat/Single/Server.php'),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: 'id=123&i=0',
+      }
+    );
+    const res = await workerModule.fetch(req, {});
+    assert.equal(res.status, 200);
+    assert.equal(capturedMethod, 'POST');
+    assert.equal(capturedBody, 'id=123&i=0');
+    assert.ok(capturedContentType.includes('application/x-www-form-urlencoded'));
+    assert.equal(capturedXrw, 'XMLHttpRequest');
+    const html = await res.text();
+    assert.ok(html.includes('vidmoly.to'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

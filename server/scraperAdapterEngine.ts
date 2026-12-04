@@ -437,7 +437,9 @@ export async function safeFetchRemoteText(
   let currentUrl = targetUrl;
   const allowMirror = options?.allowMirrorFallback !== false;
 
-  const tryStaticMirror = async (fromUrl: string): ReturnType<typeof safeFetchRemoteText> | null => {
+  const tryStaticMirror = async (
+    fromUrl: string
+  ): Promise<Awaited<ReturnType<typeof safeFetchRemoteText>> | null> => {
     if (!allowMirror) return null;
     const mirrorUrl = resolveStaticMirrorUrl(fromUrl);
     if (!mirrorUrl || mirrorUrl === fromUrl) return null;
@@ -1867,6 +1869,31 @@ async function verifyServersList(
               url: target,
               httpStatus: response.status,
               reason: 'السيرفر يعرض رسالة حذف أو عدم وجود الفيديو',
+            });
+            return false;
+          }
+          const hasEmbeddedMediaMarkup =
+            /<video\b|<source\b[^>]+src=|jwplayer\s*\(|videojs\s*\(|new\s+Plyr\b|Hls\.isSupported|Clappr\.Player|Artplayer|DPlayer|sources\s*:\s*\[/i.test(
+              snippet
+            ) ||
+            /(?:src|file|source)\s*[:=]\s*["'][^"']+\.(?:mp4|m3u8|mpd)(?:\?[^"']*)?["']/i.test(snippet);
+          const isPortalHomepageSnippet =
+            !hasEmbeddedMediaMarkup &&
+            (/<title>[^<]*(?:الصفحة\s*الرئيسية|ماي\s*سيما|MYCIMA|توب\s*سيما|TopCinema|لاروزا|Larooza|اكوام|أكوام|أفلام\s*و?مسلسلات|مشاهدة\s+افلام\s+و\s*مسلسلات)[^<]*<\/title>/i.test(
+              snippet
+            ) ||
+              /الصفحة\s*الرئيسية|دخول\s*نادي\s*السيما|شائع\s*في\s*ماي\s*سيما|افلام\s*ماي\s*سيما|مسلسلات\s*ماي\s*سيما/i.test(
+                snippet
+              ) ||
+              (/<(header|nav|footer)\b/i.test(snippet) &&
+                (snippet.match(/<a\b[^>]+href=/gi)?.length || 0) >= 8));
+          if (isPortalHomepageSnippet) {
+            failed.push({
+              episodeNumber,
+              serverName: srv.name,
+              url: target,
+              httpStatus: response.status,
+              reason: 'الرابط يفتح صفحة موقع وليست مشغل فيديو',
             });
             return false;
           }

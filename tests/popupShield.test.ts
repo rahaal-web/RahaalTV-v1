@@ -6,6 +6,7 @@ import {
   evaluateWindowOpenAttempt,
   inspectHtmlForShieldSignals,
   normalizePopupShieldConfig,
+  POPUP_SHIELD_WATCH_MODES,
   resolveEffectiveShieldDecision,
 } from '../src/lib/popupShield';
 
@@ -86,9 +87,26 @@ test('resolveEffectiveShieldDecision respects saved per-host rule overrides', ()
 
   const dec = resolveEffectiveShieldDecision('https://customplayer.net/e/xyz', customCfg);
   assert.equal(dec.mode, 'redirect_guard');
+  assert.equal(dec.ruleSource, 'host_rule');
+  assert.equal(dec.savedHostMode, 'redirect_guard');
   assert.equal(dec.compatibility, 'partial');
   assert.ok(dec.sandboxAttr?.includes('allow-popups'));
   assert.equal(dec.sandboxAttr?.includes('allow-top-navigation'), false);
+
+  const sessionOverrideDec = resolveEffectiveShieldDecision(
+    'https://customplayer.net/e/xyz',
+    customCfg,
+    'strict_sandbox'
+  );
+  assert.equal(sessionOverrideDec.mode, 'strict_sandbox');
+  assert.equal(sessionOverrideDec.ruleSource, 'session_override');
+  assert.equal(sessionOverrideDec.savedHostMode, 'redirect_guard');
+
+  assert.equal(POPUP_SHIELD_WATCH_MODES.length, 3);
+  assert.deepEqual(
+    POPUP_SHIELD_WATCH_MODES.map((m) => m.id),
+    ['direct_unrestricted', 'redirect_guard', 'strict_sandbox']
+  );
 });
 
 test('inspectHtmlForShieldSignals distinguishes compatible ad embeds from sandbox-rejecting embeds', () => {

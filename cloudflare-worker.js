@@ -30,8 +30,8 @@ function isBlockedHost(hostname) {
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
   'Access-Control-Expose-Headers':
     'X-Final-Url, X-Upstream-Status, X-Upstream-X-Frame-Options, X-Upstream-CSP, X-Proxy-Worker',
   'X-Proxy-Worker': 'rahaltv-v4',
@@ -383,21 +383,43 @@ export default {
     }
 
     try {
+      const incomingMethod = (request.method || 'GET').toUpperCase();
+      const forwardMethod = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(incomingMethod)
+        ? incomingMethod
+        : 'GET';
+      const upstreamHeaders = new Headers({
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+        Accept:
+          request.headers.get('Accept') ||
+          'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
+        'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
+        'Upgrade-Insecure-Requests': '1',
+        Referer: `${parsedTarget.origin}/`,
+        Origin: parsedTarget.origin,
+      });
+      const incomingContentType = request.headers.get('content-type');
+      if (incomingContentType && forwardMethod !== 'GET' && forwardMethod !== 'HEAD') {
+        upstreamHeaders.set('Content-Type', incomingContentType);
+      }
+      const xRequestedWith = request.headers.get('X-Requested-With');
+      if (xRequestedWith) {
+        upstreamHeaders.set('X-Requested-With', xRequestedWith);
+      }
+
+      const requestBody =
+        forwardMethod === 'GET' || forwardMethod === 'HEAD'
+          ? undefined
+          : await request.arrayBuffer();
+
       const upstream = await fetch(parsedTarget.toString(), {
-        method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+        method: forwardMethod,
         redirect: 'follow',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-          Accept:
-            'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
-          'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
-          'Upgrade-Insecure-Requests': '1',
-          Referer: `${parsedTarget.origin}/`,
-        },
+        headers: upstreamHeaders,
+        ...(requestBody && requestBody.byteLength > 0 ? { body: requestBody } : {}),
       });
 
-      const body = request.method === 'HEAD' ? null : await upstream.arrayBuffer();
+      const body = forwardMethod === 'HEAD' ? null : await upstream.arrayBuffer();
       const contentType = upstream.headers.get('content-type') || 'text/html; charset=utf-8';
       const isImageResponse = /^image\//i.test(contentType);
       const xFrame = upstream.headers.get('x-frame-options') || '';
@@ -408,9 +430,12 @@ export default {
           ...CORS_HEADERS,
           'Content-Type': contentType,
           'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': isImageResponse && upstream.ok
-            ? 'public, max-age=86400, stale-while-revalidate=604800'
-            : 'public, max-age=120, stale-while-revalidate=300',
+          'Cache-Control':
+            forwardMethod !== 'GET'
+              ? 'no-store'
+              : isImageResponse && upstream.ok
+                ? 'public, max-age=86400, stale-while-revalidate=604800'
+                : 'public, max-age=120, stale-while-revalidate=300',
           'X-Final-Url': upstream.url || parsedTarget.toString(),
           'X-Upstream-Status': String(upstream.status),
           ...(xFrame ? { 'X-Upstream-X-Frame-Options': xFrame } : {}),

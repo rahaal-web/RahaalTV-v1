@@ -86,6 +86,15 @@ const NOISE_ENGLISH_TOKENS = new Set([
   'shahed4u',
   'shahid4u',
   'shahid',
+  'topcinema',
+  'topcinemaa',
+  'egydead',
+  'anime4up',
+  'animeluxe',
+  'lodynet',
+  'dramacafe',
+  'cimawbas',
+  'govid',
   'imdb',
   'mp4',
   'mkv',
@@ -291,7 +300,7 @@ function stripNoiseFromTitle(raw: string): string {
     /(?:^|\s)(?:بجودة\s*عالية|بجودة|جودة\s*عالية|عالية|النسخة\s*الأصلية|النسخه\s*الاصليه|النسخة|نسخة|الاصلية|الأصلية|بدون\s*إعلانات|بدون\s*اعلانات|بدون\s*حذف)(?=$|\s)/g,
     /(?:^|\s)(?:الموسم\s*(?:\d+|الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)|موسم\s*\d+)(?=$|\s)/g,
     /(?:^|\s)(?:الحلقات|حلقات|الحلقة\s*\d+|حلقة\s*\d+|الاخيرة|الأخيرة|الاخيره)(?=$|\s)/g,
-    /(?:^|\s)(?:ماي\s*سيما|وي\s*سيما|فاصل\s*إعلاني|فاصل\s*اعلاني|ايجي\s*بست|ايجي\s*بيست|إيجي\s*بست|إيجي\s*بيست|اكوام|أكوام|سيما\s*فور\s*يو|سيما\s*ناو|سيما\s*كلوب|عرب\s*سيد|لاروزا|شاهد\s*فور\s*يو|توب\s*سيما|موفيز\s*لاند|تورنت)(?=$|\s)/g,
+    /(?:^|\s)(?:ماي\s*سيما|وي\s*سيما|فاصل\s*إعلاني|فاصل\s*اعلاني|ايجي\s*بست|ايجي\s*بيست|إيجي\s*بست|إيجي\s*بيست|اكوام|أكوام|سيما\s*فور\s*يو|سيما\s*ناو|سيما\s*كلوب|سيما\s*وبس|عرب\s*سيد|لاروزا|شاهد\s*فور\s*يو|توب\s*سين?ما|إيجي\s*ديد|ايجي\s*ديد|انمي\s*فور\s*اب|انمي\s*لوكس|لودي\s*نت|دراما\s*كافيه|موفيز\s*لاند|تورنت)(?=$|\s)/g,
   ];
   for (const pat of arabicNoisePatterns) {
     text = text.replace(pat, ' ');
@@ -304,7 +313,7 @@ function stripNoiseFromTitle(raw: string): string {
       ' '
     )
     .replace(
-      /(?:^|[\s\-–|:\[\]().])(WEB-?DL|WEBRip|Blu-?Ray|BDRip|BRRip|HDRip|HDTV|DVDRip|DVDScr|HDCAM|HDTS|CAM|Full\s*HD|FHD|UHD|HD|4K|2160p|1080p|720p|480p|360p|x264|x265|HEVC|H\.?264|H\.?265|AAC|AC3|DDP\d?|NF|AMZN|DSNP|ATVP|HMAX|Subbed|Dubbed|Online|Download|Watch|Free|MyCima|WeCima|Akwam|FaselHD|EgyBest|Cima4u|CimaNow|ArabSeed|Larooza|Shahed4u|Shahid4u)(?=$|[\s\-–|:\[\]().])/gi,
+      /(?:^|[\s\-–|:\[\]().])(WEB-?DL|WEBRip|Blu-?Ray|BDRip|BRRip|HDRip|HDTV|DVDRip|DVDScr|HDCAM|HDTS|CAM|Full\s*HD|FHD|UHD|HD|4K|2160p|1080p|720p|480p|360p|x264|x265|HEVC|H\.?264|H\.?265|AAC|AC3|DDP\d?|NF|AMZN|DSNP|ATVP|HMAX|Subbed|Dubbed|Online|Download|Watch|Free|MyCima|WeCima|Akwam|FaselHD|EgyBest|EgyDead|Cima4u|CimaNow|CimaWbas|ArabSeed|Larooza|Shahed4u|Shahid4u|TopCinema|TopCinemaa|Lodynet|Anime4Up|AnimeLuxe|DramaCafe|Govid)(?=$|[\s\-–|:\[\]().])/gi,
       ' '
     )
     .replace(/\b(19\d{2}|20[0-3]\d)\b/g, ' ')
@@ -313,6 +322,105 @@ function stripNoiseFromTitle(raw: string): string {
     .trim();
 
   return text;
+}
+
+const KNOWN_SITE_BRAND_TOKEN_PATTERN =
+  '(?:توب\\s*سين?ما|ماي\\s*سيما|وي\\s*سيما|ايجي\\s*بست|إيجي\\s*بست|ايجي\\s*بيست|إيجي\\s*بيست|ايجي\\s*ديد|إيجي\\s*ديد|فاصل\\s*اعلاني|فاصل\\s*إعلاني|اكوام|أكوام|سيما\\s*فور\\s*يو|سيما\\s*ناو|سيما\\s*كلوب|سيما\\s*وبس|عرب\\s*سيد|لاروزا|شاهد\\s*فور\\s*يو|انمي\\s*فور\\s*اب|انمي\\s*لوكس|لودي\\s*نت|دراما\\s*كافيه|موفيز\\s*لاند|topcinema|topcinemaa|mycima|wecima|egybest|egydead|faselhd|akwam|cima4u|cimanow|cimaclub|cimawbas|arabseed|larooza|shahed4u|shahid4u|anime4up|animeluxe|lodynet|dramacafe|govid|movizland)';
+
+const KNOWN_SITE_BRAND_PHRASES_RE = new RegExp(`^${KNOWN_SITE_BRAND_TOKEN_PATTERN}$`, 'i');
+const KNOWN_SITE_BRAND_GLOBAL_RE = new RegExp(
+  `(?:^|\\s)${KNOWN_SITE_BRAND_TOKEN_PATTERN}(?=$|\\s)`,
+  'gi'
+);
+
+export function isBrandOnlyTitle(rawTitle: string, sourceUrl = ''): boolean {
+  const normalized = normalizeArabicDigitsShared(String(rawTitle || ''))
+    .replace(/[\u200f\u200e\u00a0]/g, ' ')
+    .replace(/[|–—\-_:./\\()[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return true;
+  if (PLACEHOLDER_TITLES.has(normalized.toLowerCase())) return true;
+  if (KNOWN_SITE_BRAND_PHRASES_RE.test(normalized)) return true;
+
+  // Strip multi-word brand phrases globally (e.g. "توب سينما TopCinema") before checking leftover words
+  const withoutBrands = normalized
+    .replace(KNOWN_SITE_BRAND_GLOBAL_RE, ' ')
+    .replace(KNOWN_SITE_BRAND_GLOBAL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutBrands) return true;
+
+  const words = withoutBrands.split(/\s+/).filter(Boolean);
+  let meaningfulWords = 0;
+  for (const w of words) {
+    const cleanWord = w.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff-]/gi, '');
+    if (!cleanWord) continue;
+    if (NOISE_ENGLISH_TOKENS.has(cleanWord)) continue;
+    if (KNOWN_SITE_BRAND_PHRASES_RE.test(cleanWord)) continue;
+    meaningfulWords += 1;
+  }
+  if (meaningfulWords === 0) return true;
+
+  if (sourceUrl) {
+    try {
+      const host = new URL(sourceUrl).hostname.toLowerCase().replace(/^www\./, '');
+      const hostRoot = host.split('.')[0] || '';
+      const compactTitle = withoutBrands.toLowerCase().replace(/\s+/g, '');
+      if (
+        hostRoot &&
+        hostRoot.length >= 4 &&
+        (compactTitle === hostRoot ||
+          words.every(
+            (w) =>
+              w.toLowerCase().replace(/[^a-z0-9]/g, '') === hostRoot ||
+              KNOWN_SITE_BRAND_PHRASES_RE.test(w) ||
+              NOISE_ENGLISH_TOKENS.has(w.toLowerCase())
+          ))
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore invalid sourceUrl
+    }
+  }
+
+  return false;
+}
+
+export function cleanScrapedItemTitle(rawTitle: string, sourceUrl = ''): string {
+  let title = normalizeArabicDigitsShared(String(rawTitle || ''))
+    .replace(/[\u200f\u200e\u00a0]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!title) return '';
+
+  // Remove common site brand prefixes / suffixes separated by delimiters or trailing brand names
+  for (let i = 0; i < 3; i++) {
+    const prev = title;
+    title = title
+      .replace(
+        /\s*(?:[-|–—/:•]+)\s*(?:مشاهدة|تحميل|أون\s*لاين|اون\s*لاين|بجودة\s*عالية|مترجم|مدبلج|توب\s*سين?ما|ماي\s*سيما|وي\s*سيما|ايجي\s*بست|إيجي\s*بست|ايجي\s*ديد|إيجي\s*ديد|اكوام|أكوام|سيما\s*ناو|سيما\s*فور\s*يو|عرب\s*سيد|لاروزا|انمي\s*لوكس|انمي\s*فور\s*اب|لودي\s*نت|TopCinema|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|Cima4u|ArabSeed|Larooza|AnimeLuxe|Anime4Up|Lodynet).*$/i,
+        ''
+      )
+      .replace(
+        /^(?:توب\s*سين?ما|ماي\s*سيما|وي\s*سيما|ايجي\s*بست|إيجي\s*بست|ايجي\s*ديد|إيجي\s*ديد|اكوام|أكوام|سيما\s*ناو|سيما\s*فور\s*يو|عرب\s*سيد|لاروزا|انمي\s*لوكس|انمي\s*فور\s*اب|لودي\s*نت|TopCinema|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|Cima4u|ArabSeed|Larooza|AnimeLuxe|Anime4Up|Lodynet)\s*(?:[-|–—/:•]+)\s*/i,
+        ''
+      )
+      .replace(
+        /\s*(?:توب\s*سين?ما|ماي\s*سيما|TopCinema|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|ArabSeed|Larooza)\s*$/i,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (title === prev) break;
+  }
+
+  if (!title || isBrandOnlyTitle(title, sourceUrl)) {
+    return '';
+  }
+
+  return title.slice(0, 200);
 }
 
 /**

@@ -7,24 +7,42 @@ import {
   Loader2,
   Palette,
   RotateCcw,
+  Save,
   Search,
   Server,
   ShieldAlert,
+  ShieldCheck,
   Wrench,
 } from 'lucide-react';
 import { checkServerUrlsInBrowser, isLikelyNonVideoWebsiteUrl } from '../../lib/clientScraper';
 import { extractServerResolvedUrl } from '../../lib/contentAudit';
 import { DEFAULT_PLAYER_THEME, PLAYER_THEME_PRESETS, saveStoredPlayerTheme } from '../../lib/playerTheme';
-import { MediaItem, PlayerThemeConfig, StreamServer } from '../../types/media';
+import {
+  loadStoredPopupShieldConfig,
+  POPUP_SHIELD_WATCH_MODES,
+  resolveEffectiveShieldDecision,
+} from '../../lib/popupShield';
+import {
+  MediaItem,
+  PlayerThemeConfig,
+  PopupShieldConfig,
+  PopupShieldHostRule,
+  PopupShieldProfileMode,
+  StreamServer,
+} from '../../types/media';
 
 interface AdminWatchServersPanelProps {
   mode: 'watch_servers' | 'player_theme';
   catalog: MediaItem[];
   activePlayerTheme: PlayerThemeConfig;
+  popupShieldConfig?: PopupShieldConfig;
+  canPersistSiteWide?: boolean;
   busyAction: boolean;
   onEditMedia: (item: MediaItem) => void;
   onUpdatePlayerTheme: (patch: Partial<PlayerThemeConfig>, isPreset?: boolean) => void;
   onSavePlayerTheme: (theme: PlayerThemeConfig) => Promise<void>;
+  onChangePopupShield?: (next: PopupShieldConfig) => void;
+  onSavePopupShield?: (next: PopupShieldConfig) => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -42,18 +60,27 @@ export function AdminWatchServersPanel({
   mode,
   catalog,
   activePlayerTheme,
+  popupShieldConfig,
+  canPersistSiteWide = false,
   busyAction,
   onEditMedia,
   onUpdatePlayerTheme,
   onSavePlayerTheme,
+  onChangePopupShield,
+  onSavePopupShield,
   onNotify,
 }: AdminWatchServersPanelProps) {
   const [hostFilter, setHostFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [checkingBatch, setCheckingBatch] = useState(false);
+  const [savingHostKey, setSavingHostKey] = useState<string | null>(null);
   const [probeResults, setProbeResults] = useState<
     Record<string, { ok: boolean; statusText: string }>
   >({});
+  const effectiveShield = useMemo(
+    () => popupShieldConfig || loadStoredPopupShieldConfig(),
+    [popupShieldConfig]
+  );
 
   const serverRows = useMemo<FlattenedServerRow[]>(() => {
     const rows: FlattenedServerRow[] = [];
@@ -102,16 +129,115 @@ export function AdminWatchServersPanel({
     return rows;
   }, [catalog]);
 
-  const topHosts = useMemo(() => {
-    const map = new Map<string, number>();
+  const hostProfiles = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        host: string;
+        count: number;
+        sampleUrl: string;
+        serverNames: string[];
+      }
+    >();
     for (const row of serverRows) {
-      map.set(row.host, (map.get(row.host) || 0) + 1);
+      if (!row.host || row.host === 'غير معروف' || row.host === 'رابط غير صالح') continue;
+      const existing = map.get(row.host);
+      if (existing) {
+        existing.count += 1;
+        if (row.serverName && !existing.serverNames.includes(row.serverName) && existing.serverNames.length < 4) {
+          existing.serverNames.push(row.serverName);
+        }
+      } else {
+        map.set(row.host, {
+          host: row.host,
+          count: 1,
+          sampleUrl: row.url,
+          serverNames: row.serverName ? [row.serverName] : [],
+        });
+      }
     }
-    return Array.from(map.entries())
-      .map(([host, count]) => ({ host, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 12);
-  }, [serverRows]);
+    Object.values(effectiveShield.hostRules || {}).forEach((rule) => {
+      if (rule?.hostname && !map.has(rule.hostname)) {
+        map.set(rule.hostname, {
+          host: rule.hostname,
+          count: 0,
+          sampleUrl: `https://${rule.hostname}/`,
+          serverNames: [],
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [serverRows, effectiveShield.hostRules]);
+
+  const topHosts = useMemo(
+    () => hostProfiles.map(({ host, count }) => ({ host, count })).slice(0, 12),
+    [hostProfiles]
+  );
+
+  const applyServerHostMode = async (
+    hostname: string,
+    targetMode: Exclude<PopupShieldProfileMode, 'direct_media'>,
+    persistSiteWide: boolean
+  ) => {
+    const modeMeta = POPUP_SHIELD_WATCH_MODES.find((m) => m.id === targetMode);
+    const prevRule = effectiveShield.hostRules?.[hostname];
+    const nextRule: PopupShieldHostRule = {
+      hostname,
+      mode: targetMode,
+      compatibility:
+        modeMeta?.compatibility ||
+        (targetMode === 'strict_sandbox'
+          ? 'compatible'
+          : targetMode === 'redirect_guard'
+            ? 'partial'
+            : 'incompatible'),
+      note: `تم اعتماده كوضع افتراضي على الموقع بالكامل (${modeMeta?.shortLabel || targetMode})`,
+      adSignals: prevRule?.adSignals,
+      lastTestedAt: new Date().toISOString(),
+    };
+    const nextConfig: PopupShieldConfig = {
+      ...effectiveShield,
+      hostRules: {
+        ...(effectiveShield.hostRules || {}),
+        [hostname]: nextRule,
+      },
+    };
+    onChangePopupShield?.(nextConfig);
+    if (persistSiteWide && onSavePopupShield && canPersistSiteWide) {
+      setSavingHostKey(hostname);
+      try {
+        await onSavePopupShield(nextConfig);
+        onNotify(
+          `تم تعميم "${modeMeta?.shortLabel || targetMode}" كوضع افتراضي لسيرفر ${hostname} على الموقع بالكامل.`
+        );
+      } finally {
+        setSavingHostKey(null);
+      }
+    } else {
+      onNotify(
+        `تم تحديث وضع ${hostname} محلياً إلى "${modeMeta?.shortLabel || targetMode}".`
+      );
+    }
+  };
+
+  const resetServerHostRule = async (hostname: string) => {
+    const nextRules = { ...(effectiveShield.hostRules || {}) };
+    delete nextRules[hostname];
+    const nextConfig: PopupShieldConfig = {
+      ...effectiveShield,
+      hostRules: nextRules,
+    };
+    onChangePopupShield?.(nextConfig);
+    if (onSavePopupShield && canPersistSiteWide) {
+      setSavingHostKey(hostname);
+      try {
+        await onSavePopupShield(nextConfig);
+      } finally {
+        setSavingHostKey(null);
+      }
+    }
+    onNotify(`تمت إزالة التخصيص لـ ${hostname} وسيعود لاستخدام الوضع الافتراضي العام.`);
+  };
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -467,6 +593,123 @@ export function AdminWatchServersPanel({
         </button>
       </div>
 
+      {/* Per-Server 3-Mode Site-Wide Default Matrix */}
+      <div className="rounded-3xl bg-[#0c1821] border border-white/[0.08] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+          <div>
+            <h3 className="font-display text-base font-extrabold text-white flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#f9c400]" />
+              <span>تحديد الوضع الافتراضي لكل سيرفر على الموقع بالكامل (3 أوضاع)</span>
+            </h3>
+            <p className="text-xs text-[#b7c9ef] mt-1">
+              اعرف الوضع الذي يعمل به كل سيرفر حالياً، واختر أياً من الأوضاع الثلاثة لتطبيقه واعتماده تلقائياً في كل أفلام ومسلسلات الموقع.
+            </p>
+          </div>
+          {canPersistSiteWide && onSavePopupShield && (
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void onSavePopupShield(effectiveShield)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#4CAF50] hover:bg-[#43a047] disabled:opacity-50 px-4 py-2 text-xs font-black text-white shadow cursor-pointer shrink-0"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{busyAction ? 'جاري الحفظ...' : 'حفظ وتعميم جميع القواعد'}</span>
+            </button>
+          )}
+        </div>
+
+        {hostProfiles.length === 0 ? (
+          <p className="text-xs text-[#b7c9ef]">لا توجد نطاقات سيرفرات مسجلة حالياً.</p>
+        ) : (
+          <div className="space-y-2.5 max-h-[420px] overflow-y-auto pl-1">
+            {hostProfiles.map((hp) => {
+              const decision = resolveEffectiveShieldDecision(hp.sampleUrl, effectiveShield);
+              const isDirectStreamHost = decision.mode === 'direct_media';
+              const hasCustomHostRule = decision.ruleSource === 'host_rule';
+              const isSavingThis = savingHostKey === hp.host;
+              return (
+                <div
+                  key={hp.host}
+                  className="rounded-2xl bg-[#1a242e]/85 border border-white/[0.08] p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-latin text-sm font-black text-white" dir="ltr">
+                        {hp.host}
+                      </span>
+                      {hp.serverNames.length > 0 && (
+                        <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold text-[#b7c9ef]">
+                          {hp.serverNames.join(' · ')}
+                        </span>
+                      )}
+                      <span className="rounded bg-white/5 px-2 py-0.5 text-[10px] font-bold text-[#9fb2d4] tabular-nums">
+                        {hp.count} رابط
+                      </span>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
+                          decision.mode === 'strict_sandbox' || decision.mode === 'direct_media'
+                            ? 'bg-[#4CAF50]/15 border-[#4CAF50]/35 text-[#4CAF50]'
+                            : decision.mode === 'redirect_guard'
+                              ? 'bg-[#f9c400]/15 border-[#f9c400]/35 text-[#f9c400]'
+                              : 'bg-sky-500/15 border-sky-400/35 text-sky-300'
+                        }`}
+                      >
+                        الوضع الحالي: {decision.shortLabel}
+                      </span>
+                      <span className="rounded bg-white/[0.07] px-2 py-0.5 text-[10px] font-bold text-[#b7c9ef]">
+                        {hasCustomHostRule ? 'مخصص لهذا السيرفر' : 'افتراضي عام'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {!isDirectStreamHost ? (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {POPUP_SHIELD_WATCH_MODES.map((opt) => {
+                        const isSelected = decision.mode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={isSavingThis || busyAction}
+                            onClick={() =>
+                              void applyServerHostMode(hp.host, opt.id, canPersistSiteWide)
+                            }
+                            title={opt.description}
+                            className={`rounded-xl border px-3 py-1.5 text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                              isSelected
+                                ? 'bg-[#f9c400] border-[#f9c400] text-[#06131c]'
+                                : 'bg-[#0c1821] border-white/15 text-[#b7c9ef] hover:border-white/30 hover:text-white'
+                            }`}
+                          >
+                            {isSavingThis && isSelected ? 'جاري الحفظ...' : opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                      {hasCustomHostRule && (
+                        <button
+                          type="button"
+                          disabled={isSavingThis || busyAction}
+                          onClick={() => void resetServerHostRule(hp.host)}
+                          title="إرجاع السيرفر للوضع الافتراضي العام"
+                          className="rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 px-2.5 py-1.5 text-[10px] font-bold text-[#b7c9ef] hover:text-white cursor-pointer"
+                        >
+                          افتراضي عام
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-[#4CAF50]/15 border border-[#4CAF50]/35 px-3 py-1.5 text-[11px] font-extrabold text-[#4CAF50]">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>بث مباشر آمن</span>
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Host distribution chips */}
       <div className="rounded-3xl bg-[#0c1821] border border-white/[0.08] p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -528,6 +771,7 @@ export function AdminWatchServersPanel({
           {filteredRows.slice(0, 120).map((row, idx) => {
             const mediaItem = mediaMap.get(row.mediaId);
             const probe = probeResults[row.url];
+            const rowShield = resolveEffectiveShieldDecision(row.url, effectiveShield);
             return (
               <div
                 key={`${row.mediaId}_${idx}`}
@@ -543,6 +787,17 @@ export function AdminWatchServersPanel({
                     </span>
                     <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-300 font-latin">
                       {row.host}
+                    </span>
+                    <span
+                      className={`rounded border px-2 py-0.5 text-[10px] font-extrabold ${
+                        rowShield.mode === 'strict_sandbox' || rowShield.mode === 'direct_media'
+                          ? 'bg-[#4CAF50]/15 border-[#4CAF50]/35 text-[#4CAF50]'
+                          : rowShield.mode === 'redirect_guard'
+                            ? 'bg-[#f9c400]/15 border-[#f9c400]/35 text-[#f9c400]'
+                            : 'bg-sky-500/15 border-sky-400/35 text-sky-300'
+                      }`}
+                    >
+                      {rowShield.shortLabel}
                     </span>
                     {row.suspicious && (
                       <span className="rounded bg-[#D92321]/20 px-2 py-0.5 text-[10px] font-black text-[#ff9f9d]">

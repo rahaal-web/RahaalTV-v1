@@ -8,12 +8,14 @@ import { createServer as createViteServer } from 'vite';
 import {
   buildExternalSearchQueries,
   cleanExternalSearchTitle,
+  cleanScrapedItemTitle,
   extractBackgroundImageUrl,
   extractCleanEnglishTitleCandidate,
   extractImdbIdFromText,
   extractJsonLdImageUrl,
   extractJsonLdNodes,
   inferEffectiveYear,
+  isBrandOnlyTitle,
   isJunkImageCandidate,
   isLowTrustScrapedPosterUrl,
   parseSrcsetBestUrl,
@@ -2323,23 +2325,30 @@ function isLikelyNonVideoWebsiteUrl(rawUrl: string, sourceOrigin?: string): bool
 
 function hasRealVideoPlayerMarkup(snippet: string): boolean {
   if (!snippet) return false;
-  return /<video\b|<source\b[^>]+src=|\.mp4\b|\.m3u8\b|\.mpd\b|jwplayer\s*\(|videojs\s*\(|new\s+Plyr\b|Hls\.isSupported|Clappr\.Player|Artplayer|DPlayer|FluidPlayer|flowplayer|sources\s*:\s*\[|eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k/i.test(
+  if (
+    /<video\b|<source\b[^>]+src=|jwplayer\s*\(|videojs\s*\(|new\s+Plyr\b|Hls\.isSupported|Clappr\.Player|Artplayer|DPlayer|FluidPlayer|flowplayer|sources\s*:\s*\[|eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k/i.test(
+      snippet
+    )
+  ) {
+    return true;
+  }
+  return /(?:src|file|source)\s*[:=]\s*["'][^"']+\.(?:mp4|m3u8|mpd)(?:\?[^"']*)?["']/i.test(
     snippet
   );
 }
 
-function isWebsiteHomepageHtml(finalUrl: string, snippet: string): boolean {
+export function isWebsiteHomepageHtml(finalUrl: string, snippet: string): boolean {
   if (finalUrl && isLikelyNonVideoWebsiteUrl(finalUrl)) return true;
   if (!snippet) return false;
   if (hasRealVideoPlayerMarkup(snippet)) return false;
 
   const hasPortalNavOrHomeTitle =
-    /<title>[^<]*(?:الصفحة\s*الرئيسية|الرئيسية\s*[-|–]|لاروزا|Larooza|موقع\s*فيديو|ماي\s*سيما|اكوام|أكوام|أفلام\s*و?مسلسلات|قائمة\s*الأفلام|قائمة\s*المسلسلات)[^<]*<\/title>/i.test(
+    /<title>[^<]*(?:الصفحة\s*الرئيسية|الرئيسية\s*[-|–]|لاروزا|Larooza|موقع\s*فيديو|ماي\s*سيما|MYCIMA|توب\s*سيما|TopCinema|اكوام|أكوام|أفلام\s*و?مسلسلات|مشاهدة\s+افلام\s+و\s*مسلسلات|قائمة\s*الأفلام|قائمة\s*المسلسلات)[^<]*<\/title>/i.test(
       snippet
     ) ||
-    /الصفحة\s*الرئيسية/i.test(snippet) ||
-    (/<nav\b/i.test(snippet) &&
-      /(?:أضيف\s*حديث[اًا]|اضيف\s*حديث[اًا]|مسلسلات\s*رمضان|برامج\s*تلفزيونية|جميع\s*الأفلام|جميع\s*المسلسلات)/i.test(
+    /الصفحة\s*الرئيسية|دخول\s*نادي\s*السيما|شائع\s*في\s*ماي\s*سيما/i.test(snippet) ||
+    (/(?:<nav\b|<aside\b|<header\b)/i.test(snippet) &&
+      /(?:أضيف\s*حديث[اًا]|اضيف\s*حديث[اًا]|مسلسلات\s*رمضان|برامج\s*تلفزيونية|جميع\s*الأفلام|جميع\s*المسلسلات|افلام\s*ماي\s*سيما|مسلسلات\s*ماي\s*سيما|MYCIMA|TopCinema|عروض\s*مصارعة)/i.test(
         snippet
       )) ||
     (/placeholder=["'][^"']*(?:ابحث|بحث|search)[^"']*["']/i.test(snippet) &&
@@ -2350,7 +2359,7 @@ function isWebsiteHomepageHtml(finalUrl: string, snippet: string): boolean {
   // Detect any generic multi-link website page with nav/header/footer and no embedded video iframe or player
   const hasFullSiteChrome =
     /<(header|nav|footer)\b/i.test(snippet) &&
-    (snippet.match(/<a\b[^>]+href=/gi)?.length || 0) >= 12;
+    (snippet.match(/<a\b[^>]+href=/gi)?.length || 0) >= 8;
   const hasNestedVideoIframe =
     /<iframe[^>]+src=["'][^"']*(?:embed|player|vid|stream|mp4|m3u8|dood|uqload|filemoon|streamtape|vidmoly|ok\.ru|vk\.com|mail\.ru)[^"']*["']/i.test(
       snippet
@@ -2608,18 +2617,60 @@ export function parseHtmlToMediaWithHints(
     }
   });
 
-  // 2. Title extraction
-  const ogTitle = cleanText($('meta[property="og:title"]').attr('content'));
-  const h1Title = cleanText($('h1').first().text());
-  const docTitle = cleanText($('title').first().text());
-  const rawTitle = jsonLdTitle || h1Title || ogTitle || docTitle || 'عمل مستورد جديد';
-  const title = rawTitle
-    .replace(/\s*[-|–]\s*(مشاهدة|تحميل|أون لاين|اون لاين|بجودة عالية|مترجم).*$/i, '')
-    .trim()
-    .slice(0, 200);
+  // 2. Title extraction (ignore header/logo chrome h1 tags such as "توب سينما TopCinema")
+  const TITLE_CHROME_EXCLUSION_SEL =
+    'header, nav, footer, aside, .navbar, .topbar, .site-header, .header, .brand, .logo, .site-title, [class*="logo"], [id*="logo"]';
+  const pickNonChromeTitleServer = (selector: string): string => {
+    let found = '';
+    $(selector).each((_, el) => {
+      if (found) return;
+      const $el = $(el);
+      if ($el.closest(TITLE_CHROME_EXCLUSION_SEL).length > 0) return;
+      const cleaned = cleanScrapedItemTitle(cleanText($el.text()), sourceUrl);
+      if (cleaned) found = cleaned;
+    });
+    return found;
+  };
 
-  const cleanEnglish = extractCleanEnglishTitleCandidate(rawTitle);
-  const englishTitle = cleanEnglish || title;
+  const ogTitle = cleanText($('meta[property="og:title"]').attr('content'));
+  const contentH1Title =
+    pickNonChromeTitleServer(
+      '.single-title, main h1, article h1, .entry-title, [itemprop="name"], .movie-title h1, .title-box h1, .post-title, h1.Title, .InfoBox h1, .Title--Single'
+    ) || pickNonChromeTitleServer('h1');
+  const docTitle = cleanText($('title').first().text());
+
+  const deriveSlugFallbackTitleServer = (rawUrl: string): string => {
+    try {
+      const segs = decodeURIComponent(new URL(rawUrl).pathname)
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const last = segs[segs.length - 1] || '';
+      if (!last || /^(?:index|home|watch|play|movie|series)$/i.test(last)) return '';
+      const humanized = last.replace(/[-_]+/g, ' ').replace(/\.(?:html?|php)$/i, '').trim();
+      return cleanScrapedItemTitle(humanized, rawUrl);
+    } catch {
+      return '';
+    }
+  };
+
+  const candidateTitles = [jsonLdTitle, contentH1Title, ogTitle, docTitle]
+    .map((cand) => cleanScrapedItemTitle(cand, sourceUrl))
+    .filter(Boolean);
+
+  const rawTitle = candidateTitles[0] || deriveSlugFallbackTitleServer(sourceUrl) || 'عمل مستورد جديد';
+  const title = rawTitle.slice(0, 200);
+
+  const cleanEnglish = extractCleanEnglishTitleCandidate(
+    [jsonLdTitle, contentH1Title, ogTitle, docTitle, title].find((c) => !isBrandOnlyTitle(c, sourceUrl)) ||
+      title
+  );
+  const englishTitle =
+    cleanEnglish && !isBrandOnlyTitle(cleanEnglish, sourceUrl)
+      ? cleanEnglish
+      : !isBrandOnlyTitle(title, sourceUrl)
+        ? title
+        : '';
 
   // 3. Separate Poster (2:3) & Landscape Backdrop (16:9) extraction (upgrade known thumbnails & never force portrait into backdrop)
   const rawOgImage = upgradeKnownImageUrlServer(
@@ -2828,7 +2879,7 @@ export function parseHtmlToMediaWithHints(
   });
   const titleOnlySeriesCue =
     /(?:^|\s)(?:مسلسل|الموسم|موسم\s*\d+|الحلقة\s*\d+|حلقات)(?:\s|$)|\b(?:S\d{1,2}E\d{1,2}|Season\s*\d+)\b/i.test(
-      `${rawTitle} ${h1Title}`
+      `${rawTitle} ${contentH1Title}`
     );
 
   if (/مصارعة|wwe|wrestlemania|raw|smackdown/i.test(rawTitle + ' ' + categories.join(' '))) {
@@ -3724,12 +3775,12 @@ export function parseHtmlToMediaWithHints(
   }
 
   // If current page itself looks like Episode N and wasn't linked in the list (common on PHP Melody active episode), include it
-  const currentEpMatch = normalizeArabicDigits(`${rawTitle} ${h1Title}`).match(
+  const currentEpMatch = normalizeArabicDigits(`${rawTitle} ${contentH1Title}`).match(
     /(?:الحلقة|حلقة|Episode|Ep\.?)\s*#?(\d{1,3})/i
   );
   if (currentEpMatch && sourceUrl) {
     const currNum = Number(currentEpMatch[1]);
-    const currSeasonNum = forcedSeasonNum || parseBaselineSeasonNumber(`${rawTitle} ${h1Title}`, 1);
+    const currSeasonNum = forcedSeasonNum || parseBaselineSeasonNumber(`${rawTitle} ${contentH1Title}`, 1);
     const bucket = seasonsAccumulator.get(currSeasonNum);
     if (currNum > 0 && bucket && bucket.episodes.size > 0 && !bucket.episodes.has(currNum)) {
       addEpisodeToSeason(
@@ -4578,12 +4629,11 @@ export async function scrapeFullItemWithSubpages(
 ): Promise<ScrapedMediaItem> {
   const { media, hints } = parseHtmlToMediaWithHints(mainHtml, mainUrl);
 
-  if (!mainOrigin) {
-    try {
-      if (mainUrl) mainOrigin = new URL(mainUrl).origin;
-    } catch {
-      // ignore
-    }
+  let mainOrigin = '';
+  try {
+    if (mainUrl) mainOrigin = new URL(mainUrl).origin;
+  } catch {
+    // ignore
   }
 
   const rootDynamicServers = await resolveDynamicSiteServersServer(mainHtml, mainUrl, mainOrigin, media.quality);
@@ -4705,12 +4755,6 @@ export async function scrapeFullItemWithSubpages(
     }
   }
 
-  let mainOrigin = '';
-  try {
-    if (mainUrl) mainOrigin = new URL(mainUrl).origin;
-  } catch {
-    // ignore
-  }
 
   // Step 2b: Submit discovered watch <form> targets when forms exist and server list is not already saturated
   if (collectedWatchForms.length > 0 && media.servers.length < 15) {
@@ -4786,7 +4830,7 @@ export async function scrapeFullItemWithSubpages(
     }
   }
 
-  const skipExternal = Boolean(options?.skipExternalEnrichment || options?.skipEpisodeCrawl);
+  const skipExternal = Boolean(options?.skipExternalEnrichment);
 
   // Step 4: Verify scraped servers aren't website homepages / broken while preserving real names & qualities
   // Step 5: Fallback trailer search + independent High-Res Poster (2:3) & Backdrop (16:9) enrichment + real IMDb/TMDb rating

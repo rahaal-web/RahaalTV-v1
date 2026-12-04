@@ -22,6 +22,7 @@ import {
   extractServerHost,
   inspectServerPopupCompatibility,
   isDirectVideoStreamUrl,
+  POPUP_SHIELD_WATCH_MODES,
   resolveEffectiveShieldDecision,
   subscribePopupShieldLogs,
 } from '../lib/popupShield';
@@ -749,6 +750,20 @@ export function PopupShieldPanel({
                       >
                         {compatBadge.label}
                       </span>
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
+                          decision.mode === 'strict_sandbox' || decision.mode === 'direct_media'
+                            ? 'bg-[#4CAF50]/15 border-[#4CAF50]/35 text-[#4CAF50]'
+                            : decision.mode === 'redirect_guard'
+                              ? 'bg-[#f9c400]/15 border-[#f9c400]/35 text-[#f9c400]'
+                              : 'bg-sky-500/15 border-sky-400/35 text-sky-300'
+                        }`}
+                      >
+                        الوضع الفعلي: {decision.shortLabel}
+                      </span>
+                      <span className="rounded-md bg-white/[0.07] px-2 py-0.5 text-[10px] font-bold text-[#b7c9ef]">
+                        {savedRule ? 'قاعدة مخصصة للسيرفر' : 'افتراضي عام'}
+                      </span>
                       <span className="rounded-md bg-white/[0.07] px-2 py-0.5 text-[10px] font-bold text-[#b7c9ef] tabular-nums">
                         {hostEntry.serverCount} رابط في الكتالوج
                       </span>
@@ -767,21 +782,59 @@ export function PopupShieldPanel({
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {decision.mode !== 'direct_media' ? (
-                      <select
-                        value={savedRule?.mode || (decision.mode as Exclude<PopupShieldProfileMode, 'direct_media'>)}
-                        onChange={(e) =>
-                          applyHostRuleChange(
-                            hostEntry.hostname,
-                            e.target.value as Exclude<PopupShieldProfileMode, 'direct_media'>
-                          )
-                        }
-                        aria-label={`وضع الحماية لسيرفر ${hostEntry.hostname}`}
-                        className="rounded-xl bg-[#0c1821] border border-white/15 px-3 py-2 text-[11px] font-extrabold text-white focus:border-[#4CAF50] focus:outline-none"
-                      >
-                        <option value="strict_sandbox">Sandbox صارم (منع نوافذ الـ iframe)</option>
-                        <option value="redirect_guard">حماية منع التحويل فقط (redirect_guard)</option>
-                        <option value="direct_unrestricted">تشغيل مباشر بدون Sandbox (توافق كامل)</option>
-                      </select>
+                      <>
+                        <select
+                          value={savedRule?.mode || (decision.mode as Exclude<PopupShieldProfileMode, 'direct_media'>)}
+                          onChange={(e) =>
+                            applyHostRuleChange(
+                              hostEntry.hostname,
+                              e.target.value as Exclude<PopupShieldProfileMode, 'direct_media'>
+                            )
+                          }
+                          aria-label={`وضع الحماية لسيرفر ${hostEntry.hostname}`}
+                          className="rounded-xl bg-[#0c1821] border border-white/15 px-3 py-2 text-[11px] font-extrabold text-white focus:border-[#4CAF50] focus:outline-none"
+                        >
+                          {POPUP_SHIELD_WATCH_MODES.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.shortLabel}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => {
+                            const targetMode = (savedRule?.mode ||
+                              decision.mode) as Exclude<PopupShieldProfileMode, 'direct_media'>;
+                            const nextRule: PopupShieldHostRule = {
+                              hostname: hostEntry.hostname,
+                              mode: targetMode,
+                              compatibility:
+                                targetMode === 'strict_sandbox'
+                                  ? 'compatible'
+                                  : targetMode === 'redirect_guard'
+                                    ? 'partial'
+                                    : 'incompatible',
+                              note: 'تم اعتماده كوضع افتراضي على الموقع بالكامل',
+                              adSignals: savedRule?.adSignals,
+                              lastTestedAt: new Date().toISOString(),
+                            };
+                            const nextConfig: PopupShieldConfig = {
+                              ...shieldConfig,
+                              hostRules: {
+                                ...shieldConfig.hostRules,
+                                [hostEntry.hostname]: nextRule,
+                              },
+                            };
+                            onChangeShieldConfig(nextConfig);
+                            void onSaveShieldConfig(nextConfig);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#4CAF50]/20 hover:bg-[#4CAF50]/30 border border-[#4CAF50]/40 disabled:opacity-50 px-3 py-2 text-[11px] font-extrabold text-[#a6f5a9] cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>اعتماد على الموقع</span>
+                        </button>
+                      </>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-xl bg-[#4CAF50]/15 border border-[#4CAF50]/35 px-3 py-2 text-[11px] font-extrabold text-[#4CAF50]">
                         <CheckCircle2 className="w-3.5 h-3.5" />

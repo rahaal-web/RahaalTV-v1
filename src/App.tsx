@@ -2813,6 +2813,7 @@ export default function App() {
           playerTheme={siteSettings.playerTheme}
           popupShieldConfig={siteSettings.popupShield}
           onUpdateHostRule={handleUpdateHostRule}
+          canPersistHostRule={isOwnerAdmin}
           isInWatchlist={watchlistIds.includes(playerState.item.id)}
           onToggleWatchlist={handleToggleWatchlist}
           userId={activeWatchUserId}

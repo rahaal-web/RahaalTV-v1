@@ -345,7 +345,7 @@ export function AdvancedContentImporterPanel({
   const [bulkDuplicateMode, setBulkDuplicateMode] = useState<ImporterDuplicateMode>('skip');
   const [bulkTargetCategory, setBulkTargetCategory] = useState('');
   const [bulkUseAdapters, setBulkUseAdapters] = useState(true);
-  const [bulkEnrichExternal, setBulkEnrichExternal] = useState(false);
+  const [bulkEnrichExternal, setBulkEnrichExternal] = useState(true);
 
   const [savedJobs, setSavedJobs] = useState<ImporterJobSummary[]>([]);
   const [activeJob, setActiveJob] = useState<ImporterJobSummary | null>(null);

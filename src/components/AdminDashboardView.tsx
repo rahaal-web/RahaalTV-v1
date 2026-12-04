@@ -4888,10 +4888,18 @@ export function AdminDashboardView({
                     mode="watch_servers"
                     catalog={catalog}
                     activePlayerTheme={activePlayerTheme}
+                    popupShieldConfig={activePopupShield}
+                    canPersistSiteWide={isOwner}
                     busyAction={busyAction}
                     onEditMedia={openEditorForExisting}
                     onUpdatePlayerTheme={updatePlayerTheme}
                     onSavePlayerTheme={handleSavePlayerThemeOnly}
+                    onChangePopupShield={(next) => {
+                      const clean = saveStoredPopupShieldConfig(next);
+                      setSettingsForm((prev) => ({ ...prev, popupShield: clean }));
+                      onPopupShieldChange?.(clean);
+                    }}
+                    onSavePopupShield={handleSavePopupShield}
                     onNotify={onNotify}
                   />
                 )}

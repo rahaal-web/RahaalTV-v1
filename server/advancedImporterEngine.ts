@@ -7,9 +7,11 @@ import path from 'path';
 import readline from 'readline';
 import type { NextFunction, Request, Response } from 'express';
 import {
+  cleanScrapedItemTitle,
   extractCleanEnglishTitleCandidate,
   extractImdbIdFromText,
   extractJsonLdNodes,
+  isBrandOnlyTitle,
   isJunkImageCandidate,
 } from '../src/lib/imageMatching.ts';
 import {
@@ -1775,12 +1777,20 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
         if (preBuilt && !config.enrichExternalMetadata && hasExtractedWatchServers(preBuilt)) {
           movie = preBuilt;
         } else {
+          const isEpisodeLeaf = (() => {
+            try {
+              const decoded = decodeURIComponent(item.url).toLowerCase();
+              return /(?:\/(?:الحلقة|حلقة|episode|ep)[-_/\s]?\d+|[?&](?:ep|episode|vid)=\d+)/i.test(decoded);
+            } catch {
+              return false;
+            }
+          })();
           const singleRes = await extractSingleMovieAdvanced(
             {
               url: item.url,
               useAdapters: config.useAdapters,
               enrichExternalMetadata: config.enrichExternalMetadata,
-              skipEpisodeCrawl: true,
+              skipEpisodeCrawl: isEpisodeLeaf,
             },
             deps
           );
@@ -1813,6 +1823,13 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
         if (item.hintPoster && !movie.poster) {
           movie.poster = deps.upgradeKnownImageUrlServer(item.hintPoster);
           movie.poster_url = movie.poster;
+        }
+        const cleanedHintTitle = item.hintTitle ? cleanScrapedItemTitle(item.hintTitle, movie.sourceUrl) : '';
+        if (cleanedHintTitle && (!movie.title || movie.title === 'فيلم مستورد' || movie.title === 'عمل مستورد جديد' || isBrandOnlyTitle(movie.title, movie.sourceUrl))) {
+          movie.title = cleanedHintTitle;
+        }
+        if (movie.englishTitle && isBrandOnlyTitle(movie.englishTitle, movie.sourceUrl)) {
+          movie.englishTitle = extractCleanEnglishTitleCandidate(movie.title) || movie.title;
         }
         if (config.targetCategory && !movie.categories.includes(config.targetCategory)) {
           movie.categories = [config.targetCategory, ...movie.categories].slice(0, 10);

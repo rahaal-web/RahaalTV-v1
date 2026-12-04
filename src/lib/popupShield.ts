@@ -357,6 +357,40 @@ export function classifyKnownHostDefaults(hostname: string): {
   };
 }
 
+export const POPUP_SHIELD_WATCH_MODES: Array<{
+  id: Exclude<PopupShieldProfileMode, 'direct_media'>;
+  mode: Exclude<PopupShieldProfileMode, 'direct_media'>;
+  shortLabel: string;
+  label: string;
+  description: string;
+  compatibility: PopupShieldCompatibility;
+}> = [
+  {
+    id: 'direct_unrestricted',
+    mode: 'direct_unrestricted',
+    shortLabel: 'وضع التوافق المباشر',
+    label: 'وضع التوافق المباشر',
+    description: 'تشغيل مباشر بدون قيود sandbox — يضمن عمل السيرفرات التي ترفض العزل.',
+    compatibility: 'incompatible',
+  },
+  {
+    id: 'redirect_guard',
+    mode: 'redirect_guard',
+    shortLabel: 'منع تحويل الصفحة',
+    label: 'منع تحويل الصفحة',
+    description: 'يمنع السيرفر من خطف أو تحويل صفحة الموقع الرئيسية مع السماح بالتشغيل.',
+    compatibility: 'partial',
+  },
+  {
+    id: 'strict_sandbox',
+    mode: 'strict_sandbox',
+    shortLabel: 'حماية كاملة للـ iframe',
+    label: 'حماية كاملة للـ iframe',
+    description: 'يمنع المتصفح فتح النوافذ المنبثقة وتغيير المسار من داخل السيرفر.',
+    compatibility: 'compatible',
+  },
+];
+
 export interface ShieldDecision {
   mode: PopupShieldProfileMode;
   sandboxAttr: string | undefined;
@@ -365,6 +399,8 @@ export interface ShieldDecision {
   label: string;
   shortLabel: string;
   description: string;
+  ruleSource: 'direct_media' | 'disabled' | 'session_override' | 'host_rule' | 'default_mode';
+  savedHostMode?: Exclude<PopupShieldProfileMode, 'direct_media'>;
   honestPreventionLevel: 'guaranteed_direct' | 'iframe_popups_blocked' | 'top_nav_blocked' | 'unrestricted_observe';
 }
 
@@ -385,9 +421,12 @@ export function resolveEffectiveShieldDecision(
       label: 'بث مباشر خالٍ من النوافذ المنبثقة',
       shortLabel: 'بث مباشر آمن',
       description: 'يتم التشغيل عبر مشغل HTML5 مباشر بدون أي iframe أو إعلانات نوافذ.',
+      ruleSource: 'direct_media',
       honestPreventionLevel: 'guaranteed_direct',
     };
   }
+
+  const savedRule = hostname ? cfg.hostRules[hostname] : undefined;
 
   if (!cfg.enabled) {
     return {
@@ -398,6 +437,8 @@ export function resolveEffectiveShieldDecision(
       label: 'الدرع متوقف من الإعدادات',
       shortLabel: 'بدون عزل',
       description: 'تم تعطيل حماية النوافذ المنبثقة حالياً من لوحة الإدارة.',
+      ruleSource: 'disabled',
+      ...(savedRule ? { savedHostMode: savedRule.mode } : {}),
       honestPreventionLevel: 'unrestricted_observe',
     };
   }
@@ -405,16 +446,18 @@ export function resolveEffectiveShieldDecision(
   let mode: Exclude<PopupShieldProfileMode, 'direct_media'>;
   let compatibility: PopupShieldCompatibility;
   let customNote = '';
+  let ruleSource: ShieldDecision['ruleSource'] = 'default_mode';
 
-  const savedRule = hostname ? cfg.hostRules[hostname] : undefined;
   if (sessionOverrideMode) {
     mode = sessionOverrideMode;
     compatibility = savedRule?.compatibility || (mode === 'direct_unrestricted' ? 'incompatible' : 'compatible');
     customNote = 'تم التبديل المؤقت لوضع التوافق أثناء هذه الجلسة.';
+    ruleSource = 'session_override';
   } else if (savedRule) {
     mode = savedRule.mode;
     compatibility = savedRule.compatibility;
     customNote = savedRule.note || '';
+    ruleSource = 'host_rule';
   } else {
     const selectedDefault: Exclude<PopupShieldProfileMode, 'direct_media'> =
       cfg.defaultWatchMode === 'strict_sandbox' ||
@@ -452,6 +495,8 @@ export function resolveEffectiveShieldDecision(
       label: 'محمي بـ Sandbox صارم',
       shortLabel: 'حماية كاملة للـ iframe',
       description: customNote || 'يمنع المتصفح فتح النوافذ المنبثقة وتغيير المسار من داخل السيرفر.',
+      ruleSource,
+      ...(savedRule ? { savedHostMode: savedRule.mode } : {}),
       honestPreventionLevel: 'iframe_popups_blocked',
     };
   }
@@ -467,6 +512,8 @@ export function resolveEffectiveShieldDecision(
       description:
         customNote ||
         'يمنع السيرفر من إعادة توجيه الموقع الرئيسي، لكن السيرفر قد يفتح نافذة منبثقة لأنه يشترط allow-popups.',
+      ruleSource,
+      ...(savedRule ? { savedHostMode: savedRule.mode } : {}),
       honestPreventionLevel: 'top_nav_blocked',
     };
   }
@@ -481,6 +528,8 @@ export function resolveEffectiveShieldDecision(
     description:
       customNote ||
       'السيرفر لا يقبل sandbox. حماية الصفحة الأم نشطة، وقد يفتح السيرفر الخارجي تبويباً من داخل نطاقه المحمي بـ Cross-Origin.',
+    ruleSource,
+    ...(savedRule ? { savedHostMode: savedRule.mode } : {}),
     honestPreventionLevel: 'unrestricted_observe',
   };
 }

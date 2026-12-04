@@ -23,7 +23,11 @@ import {
   upgradeKnownImageUrlScraper,
 } from './clientScraper';
 import { scrapeSingleWithAdapterInBrowser } from './clientAdapterEngine';
-import { extractCleanEnglishTitleCandidate } from './imageMatching';
+import {
+  cleanScrapedItemTitle,
+  extractCleanEnglishTitleCandidate,
+  isBrandOnlyTitle,
+} from './imageMatching';
 import { hasStrongMovieSignals, sanitizeCategoriesForKind } from './catalogClassifier';
 import { loadLocalScraperAdapters, matchAdapterForUrl } from './scraperAdapterUtils';
 import { resolveStaticMirrorUrl } from './builtinSiteAdapters';
@@ -47,6 +51,15 @@ function hash32Hex(input: string): string {
     h = Math.imul(h, 0x01000193);
   }
   return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function isSingleEpisodeLeafUrl(rawUrl: string): boolean {
+  try {
+    const decoded = decodeURIComponent(rawUrl).toLowerCase();
+    return /(?:\/(?:الحلقة|حلقة|episode|ep)[-_/\s]?\d+|[?&](?:ep|episode|vid)=\d+)/i.test(decoded);
+  } catch {
+    return false;
+  }
 }
 
 function canonicalizeSourceUrl(rawUrl: string): string {
@@ -994,11 +1007,12 @@ async function runBrowserJobPipeline(runtime: BrowserJobRuntime): Promise<void> 
           if (!movie) {
             const fetched = await fetchViaBrowserOrCorsRelay(item.url, 12000);
             if (fetched.ok && fetched.text.length >= 80) {
-              const baseMedia = await scrapeFullItemInBrowser(fetched.finalUrl || item.url, fetched.text, {
-                skipEpisodeCrawl: true,
+              const targetUrl = fetched.finalUrl || item.url;
+              const baseMedia = await scrapeFullItemInBrowser(targetUrl, fetched.text, {
+                skipEpisodeCrawl: isSingleEpisodeLeafUrl(targetUrl),
                 skipExternalEnrichment: !config.enrichExternalMetadata,
               });
-              movie = buildAdvancedMovieRecordBrowser(baseMedia, fetched.finalUrl || item.url);
+              movie = buildAdvancedMovieRecordBrowser(baseMedia, targetUrl);
             } else if (preBuilt && hasExtractedWatchServersBrowser(preBuilt)) {
               movie = preBuilt;
             } else {
@@ -1030,8 +1044,12 @@ async function runBrowserJobPipeline(runtime: BrowserJobRuntime): Promise<void> 
           movie.poster = upgradeKnownImageUrlScraper(item.hintPoster);
           movie.poster_url = movie.poster;
         }
-        if (item.hintTitle && (!movie.title || movie.title === 'فيلم مستورد')) {
-          movie.title = item.hintTitle;
+        const cleanedHintTitle = item.hintTitle ? cleanScrapedItemTitle(item.hintTitle, movie.sourceUrl) : '';
+        if (cleanedHintTitle && (!movie.title || movie.title === 'فيلم مستورد' || movie.title === 'عمل مستورد جديد' || isBrandOnlyTitle(movie.title, movie.sourceUrl))) {
+          movie.title = cleanedHintTitle;
+        }
+        if (movie.englishTitle && isBrandOnlyTitle(movie.englishTitle, movie.sourceUrl)) {
+          movie.englishTitle = extractCleanEnglishTitleCandidate(movie.title) || movie.title;
         }
         if (config.targetCategory && !movie.categories.includes(config.targetCategory)) {
           movie.categories = [config.targetCategory, ...movie.categories].slice(0, 10);

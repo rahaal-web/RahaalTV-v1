@@ -25,7 +25,8 @@ import {
   extractSingleMovieAdvanced,
   validateSafeExternalUrl,
 } from '../server/advancedImporterEngine.ts';
-import { buildServerImporterDeps } from '../server.ts';
+import { buildServerImporterDeps, isWebsiteHomepageHtml } from '../server.ts';
+import { cleanScrapedItemTitle, isBrandOnlyTitle } from '../src/lib/imageMatching.ts';
 
 test('All 11 streaming sites are registered in built-in presets and server/client adapters', () => {
   assert.equal(BUILTIN_SITE_PRESETS.length, 11);
@@ -319,4 +320,48 @@ test('Offline E2E extraction works across Shahid4u, EgyDead, WeCima, Anime4Up, M
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('TopCinema brand header h1 ("توب سينما TopCinema") is ignored in favor of real movie h1 and MYCIMA portal pages are rejected', () => {
+  const deps = buildServerImporterDeps();
+  const topCinemaBrandHtml = `
+    <html>
+      <head>
+        <title>فيلم The Conjuring Last Rites 2025 مترجم | توب سينما TopCinema</title>
+        <meta property="og:title" content="توب سينما TopCinema" />
+      </head>
+      <body>
+        <header class="site-header">
+          <div class="logo"><h1>توب سينما TopCinema</h1></div>
+        </header>
+        <main>
+          <article>
+            <h1 class="single-title">فيلم The Conjuring Last Rites 2025 مترجم</h1>
+          </article>
+        </main>
+      </body>
+    </html>
+  `;
+
+  const parsed = deps.parseHtmlToMediaWithHints(
+    topCinemaBrandHtml,
+    'https://topcinemaa.here/movies/the-conjuring-last-rites/'
+  );
+  assert.equal(isBrandOnlyTitle('توب سينما TopCinema', 'https://topcinemaa.here/x'), true);
+  assert.equal(cleanScrapedItemTitle('توب سينما TopCinema', 'https://topcinemaa.here/x'), '');
+  assert.ok(parsed.media.title.includes('Conjuring'), `Expected real title, got: ${parsed.media.title}`);
+  assert.equal(parsed.media.englishTitle, 'The Conjuring Last Rites');
+
+  const mycimaPortalHtml = `
+    <html>
+      <head><title>أفلام أجنبية | ماي سيما MYCIMA</title></head>
+      <body>
+        <header><nav><a href="/movies">افلام ماي سيما</a><a href="/series">مسلسلات ماي سيما</a></nav></header>
+        <aside><a href="/club">دخول نادي السيما</a><div>شائع في ماي سيما</div></aside>
+        <a href="/1">1</a><a href="/2">2</a><a href="/3">3</a><a href="/4">4</a>
+        <a href="/5">5</a><a href="/6">6</a><a href="/7">7</a><a href="/8">8</a>
+      </body>
+    </html>
+  `;
+  assert.equal(isWebsiteHomepageHtml('https://govid.xyz/embed-fake.html', mycimaPortalHtml), true);
 });

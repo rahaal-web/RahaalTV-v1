@@ -63,6 +63,7 @@ import {
   appendPopupShieldLog,
   loadStoredPopupShieldConfig,
   normalizePopupShieldConfig,
+  POPUP_SHIELD_WATCH_MODES,
   resolveEffectiveShieldDecision,
   setActiveShieldPlayerContext,
 } from '../lib/popupShield';
@@ -579,6 +580,7 @@ interface PlayerModalProps {
   playerTheme?: PlayerThemeConfig;
   popupShieldConfig?: PopupShieldConfig;
   onUpdateHostRule?: (rule: PopupShieldHostRule) => void;
+  canPersistHostRule?: boolean;
   isInWatchlist?: boolean;
   onToggleWatchlist?: (item: MediaItem) => void;
   userId?: string;
@@ -680,6 +682,7 @@ export function PlayerModal({
   playerTheme,
   popupShieldConfig,
   onUpdateHostRule,
+  canPersistHostRule = false,
   isInWatchlist = false,
   onToggleWatchlist,
   userId = 'guest',
@@ -703,6 +706,7 @@ export function PlayerModal({
   const [shieldSessionOverrides, setShieldSessionOverrides] = useState<
     Record<number, Exclude<PopupShieldProfileMode, 'direct_media'>>
   >({});
+  const [showShieldModePicker, setShowShieldModePicker] = useState(false);
   const [showMobileDetails, setShowMobileDetails] = useState(false);
   const [isTheaterMode, setIsTheaterMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1603,29 +1607,47 @@ export function PlayerModal({
     shieldSessionOverrides[safeServerIndex] || null
   );
 
-  const handleCycleShieldMode = () => {
+  const handleSelectShieldMode = (
+    nextMode: Exclude<PopupShieldProfileMode, 'direct_media'>
+  ) => {
     if (shieldDecision.mode === 'direct_media') return;
-    const nextMode: Exclude<PopupShieldProfileMode, 'direct_media'> =
-      shieldDecision.mode === 'strict_sandbox'
-        ? 'redirect_guard'
-        : shieldDecision.mode === 'redirect_guard'
-          ? 'direct_unrestricted'
-          : 'strict_sandbox';
     setShieldSessionOverrides((prev) => ({ ...prev, [safeServerIndex]: nextMode }));
-    if (shieldDecision.hostname && onUpdateHostRule) {
-      onUpdateHostRule({
-        hostname: shieldDecision.hostname,
-        mode: nextMode,
-        compatibility:
-          nextMode === 'strict_sandbox'
-            ? 'compatible'
-            : nextMode === 'redirect_guard'
-              ? 'partial'
-              : 'incompatible',
-        note: 'تم تعديله من شريط المشغّل',
-        lastTestedAt: new Date().toISOString(),
-      });
-    }
+    clearLoadTimeout();
+    attemptTokenRef.current += 1;
+    playbackConfirmedRef.current = false;
+    hasStartedPlayingRef.current = false;
+    iframeLoadedRef.current = false;
+    userPausedRef.current = false;
+    setPlayerReloadKey((k) => k + 1);
+  };
+
+  const handleSaveHostDefaultMode = (
+    modeToSave: Exclude<PopupShieldProfileMode, 'direct_media'>
+  ) => {
+    if (!shieldDecision.hostname || !onUpdateHostRule || !canPersistHostRule) return;
+    const modeMeta = POPUP_SHIELD_WATCH_MODES.find((m) => m.id === modeToSave);
+    onUpdateHostRule({
+      hostname: shieldDecision.hostname,
+      mode: modeToSave,
+      compatibility:
+        modeMeta?.compatibility ||
+        (modeToSave === 'strict_sandbox'
+          ? 'compatible'
+          : modeToSave === 'redirect_guard'
+            ? 'partial'
+            : 'incompatible'),
+      note: `تم اعتماده كوضع افتراضي على الموقع بالكامل (${modeMeta?.shortLabel || modeToSave})`,
+      lastTestedAt: new Date().toISOString(),
+    });
+    setShieldSessionOverrides((prev) => {
+      const next = { ...prev };
+      delete next[safeServerIndex];
+      return next;
+    });
+    setShowShieldModePicker(false);
+    onNotify?.(
+      `تم اعتماد "${modeMeta?.shortLabel || modeToSave}" كوضع افتراضي لسيرفر ${shieldDecision.hostname} على الموقع بالكامل.`
+    );
   };
 
   const handleManualServerSelect = (idx: number) => {
@@ -1884,6 +1906,29 @@ export function PlayerModal({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {finalStreamSrc && shieldDecision.mode !== 'direct_media' && (
+              <button
+                type="button"
+                onClick={() => setShowShieldModePicker((v) => !v)}
+                title={`الوضع الحالي: ${shieldDecision.shortLabel}`}
+                aria-label="تحديد وضع تشغيل السيرفر"
+                className={`inline-flex min-h-[34px] max-w-[125px] items-center gap-1 rounded-lg border px-2 text-[10px] font-extrabold active:scale-95 transition-transform cursor-pointer ${
+                  shieldDecision.mode === 'strict_sandbox'
+                    ? 'bg-[#4CAF50]/15 border-[#4CAF50]/40 text-[#4CAF50]'
+                    : shieldDecision.mode === 'redirect_guard'
+                      ? 'bg-[#f9c400]/15 border-[#f9c400]/40 text-[#f9c400]'
+                      : 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                }`}
+              >
+                {shieldDecision.mode === 'direct_unrestricted' ? (
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">{shieldDecision.shortLabel}</span>
+                <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
+              </button>
+            )}
             <button
               type="button"
               onClick={handleReloadCurrentServer}
@@ -2119,17 +2164,20 @@ export function PlayerModal({
 
                     {/* Sleek Unified Controls */}
                     <div className="flex items-center gap-1.5">
-                      {effectiveShieldConfig.showPlayerBadge && finalStreamSrc && (
+                      {finalStreamSrc && (effectiveShieldConfig.showPlayerBadge || canPersistHostRule) && (
                         <button
                           type="button"
-                          onClick={handleCycleShieldMode}
+                          onClick={() => {
+                            if (shieldDecision.mode === 'direct_media') return;
+                            setShowShieldModePicker((v) => !v);
+                          }}
                           disabled={shieldDecision.mode === 'direct_media'}
                           title={`${shieldDecision.label} — ${shieldDecision.description}${
                             shieldDecision.mode !== 'direct_media'
-                              ? ' (اضغط لتبديل وضع التوافق لهذا السيرفر)'
+                              ? ' (اضغط لعرض واختيار أي وضع من الـ 3 أوضاع)'
                               : ''
                           }`}
-                          className={`hidden sm:inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10px] font-extrabold transition-colors cursor-pointer disabled:cursor-default ${
+                          className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-extrabold transition-colors cursor-pointer disabled:cursor-default ${
                             shieldDecision.mode === 'strict_sandbox' ||
                             shieldDecision.mode === 'direct_media'
                               ? 'bg-[#4CAF50]/15 border-[#4CAF50]/35 text-[#4CAF50] hover:bg-[#4CAF50]/25'
@@ -2139,11 +2187,14 @@ export function PlayerModal({
                           }`}
                         >
                           {shieldDecision.mode === 'direct_unrestricted' ? (
-                            <ShieldAlert className="w-3 h-3 shrink-0" />
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                           ) : (
-                            <ShieldCheck className="w-3 h-3 shrink-0" />
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                           )}
                           <span>{shieldDecision.shortLabel}</span>
+                          {shieldDecision.mode !== 'direct_media' && (
+                            <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
+                          )}
                         </button>
                       )}
 
@@ -2222,6 +2273,96 @@ export function PlayerModal({
                         )}
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {/* 3-Mode Server Compatibility Inspector & Site-Wide Default Selector */}
+                {showShieldModePicker && shieldDecision.mode !== 'direct_media' && (
+                  <div className="border-b border-white/10 bg-[#0a151f] px-3 py-3 sm:px-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="text-xs font-extrabold text-white">
+                          وضع تشغيل السيرفر:
+                        </span>
+                        <span className="font-latin text-[11px] font-black text-[#f9c400] bg-white/5 px-2 py-0.5 rounded">
+                          {shieldDecision.hostname || activeServerLabel}
+                        </span>
+                        <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold text-[#b7c9ef]">
+                          {shieldDecision.ruleSource === 'host_rule'
+                            ? 'مخصص لهذا السيرفر على الموقع'
+                            : shieldDecision.ruleSource === 'session_override'
+                              ? 'معاينة حالية غير محفوظة بعد'
+                              : 'يستخدم الوضع الافتراضي العام'}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowShieldModePicker(false)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white/5 text-[#b7c9ef] hover:text-white cursor-pointer"
+                        aria-label="إغلاق قائمة أوضاع السيرفر"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {POPUP_SHIELD_WATCH_MODES.map((opt) => {
+                        const isActiveMode = shieldDecision.mode === opt.id;
+                        const isSavedDefault = shieldDecision.savedHostMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSelectShieldMode(opt.id)}
+                            className={`rounded-xl border p-2.5 text-right transition-all cursor-pointer flex flex-col justify-between gap-1 ${
+                              isActiveMode
+                                ? 'bg-[#f9c400]/15 border-[#f9c400] text-white'
+                                : 'bg-[#121f2b] border-white/10 text-[#b7c9ef] hover:border-white/25 hover:text-white'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5 w-full">
+                              <span className="text-xs font-extrabold">{opt.shortLabel}</span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isSavedDefault && (
+                                  <span className="rounded bg-[#4CAF50]/20 border border-[#4CAF50]/40 px-1.5 py-0.5 text-[9px] font-black text-[#4CAF50]">
+                                    افتراضي السيرفر
+                                  </span>
+                                )}
+                                {isActiveMode && (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-[#f9c400] shrink-0" />
+                                )}
+                              </div>
+                            </div>
+                            <p className="text-[10px] leading-snug opacity-85">{opt.description}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {canPersistHostRule && shieldDecision.hostname && onUpdateHostRule && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+                        <p className="text-[11px] text-[#b7c9ef]">
+                          جرّب الوضع المناسب للسيرفر أعلاه، ثم اضغط لاعتماده كوضع افتراضي لـ{' '}
+                          <span className="font-latin font-bold text-white">
+                            {shieldDecision.hostname}
+                          </span>{' '}
+                          على الموقع بالكامل.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleSaveHostDefaultMode(
+                              shieldDecision.mode as Exclude<PopupShieldProfileMode, 'direct_media'>
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#4CAF50] hover:bg-[#43a047] px-3.5 py-1.5 text-xs font-black text-white shadow cursor-pointer shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>اعتماد هذا الوضع على الموقع كله لهذا السيرفر</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 

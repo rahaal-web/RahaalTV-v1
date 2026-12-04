@@ -29,6 +29,7 @@ import {
   isLikelyNonVideoWebsiteUrl,
   normalizeArabicDigitsBrowser,
   parseHtmlToMediaWithHintsBrowser,
+  resolveCastInBrowser,
   resolveDynamicSiteServersBrowser,
   resolveUrlBrowser,
 } from './clientScraper';
@@ -2657,7 +2658,7 @@ export async function scrapeSingleWithAdapterInBrowser(params: {
   }
 
   const extracted = result.media;
-  const [fallbackTrailer, resolvedImgs, resolvedRating] = await Promise.all([
+  const [fallbackTrailer, resolvedImgs, resolvedRating, resolvedCast] = await Promise.all([
     extracted.trailerUrl
       ? Promise.resolve(extracted.trailerUrl)
       : findTrailerInBrowser({
@@ -2693,6 +2694,15 @@ export async function scrapeSingleWithAdapterInBrowser(params: {
           )
           .catch(() => null)
       : Promise.resolve(null),
+    extracted.cast.length >= 4
+      ? Promise.resolve(null)
+      : resolveCastInBrowser({
+          title: extracted.title,
+          englishTitle: extracted.englishTitle,
+          year: extracted.year,
+          kind: extracted.kind,
+          imdbId: extracted.imdbId,
+        }).catch(() => null),
   ]);
 
   extracted.trailerUrl = fallbackTrailer || '';
@@ -2710,6 +2720,18 @@ export async function scrapeSingleWithAdapterInBrowser(params: {
       /^(?:19|20)\d{2}$/.test(resolvedRating.year)
     ) {
       extracted.year = resolvedRating.year;
+    }
+  }
+  if (resolvedCast?.cast?.length) {
+    const existingNames = new Set(extracted.cast.map((c) => c.name.trim().toLowerCase()));
+    for (const c of resolvedCast.cast) {
+      if (!existingNames.has(c.name.trim().toLowerCase())) {
+        extracted.cast.push(c);
+        existingNames.add(c.name.trim().toLowerCase());
+      }
+    }
+    if (!extracted.imdbId && resolvedCast.imdbId) {
+      extracted.imdbId = resolvedCast.imdbId;
     }
   }
   if (resolvedImgs) {
