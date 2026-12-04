@@ -65,6 +65,17 @@ import type {
   SourceIndexEntry,
 } from '../../types/advancedImporter';
 import { AdvancedImporterPreviewModal } from './AdvancedImporterPreviewModal';
+import { BUILTIN_SITE_PRESETS, type BuiltinSitePreset } from '../../lib/builtinSiteAdapters';
+
+function presetStatusColor(status: BuiltinSitePreset['status']): string {
+  if (status === 'ready' || status === 'ready_mirror' || status === 'ready_gateway') {
+    return 'bg-[#4CAF50]';
+  }
+  if (status === 'cloudflare') {
+    return 'bg-[#f9c400]';
+  }
+  return 'bg-[#D92321]';
+}
 
 interface AdvancedContentImporterPanelProps {
   user: User | null;
@@ -870,6 +881,47 @@ export function AdvancedContentImporterPanel({
               </button>
             </div>
 
+            {/* Supported 11 Streaming Sites Preset Strip (Mode 1) */}
+            <div className="rounded-2xl bg-[#1a242e]/60 border border-white/[0.06] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-extrabold text-white">المواقع المدعومة (11 موقعاً)</span>
+                <span className="text-[#b7c9ef]/80">
+                  اختر موقعاً لتعبئة النطاق النشط أو الصق رابط أي فيلم/حلقة منه مباشرة
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BUILTIN_SITE_PRESETS.map((preset) => {
+                  const isActive =
+                    singleUrl.includes(preset.activeOrigin.replace(/^https?:\/\//, '')) ||
+                    singleUrl.includes(preset.userUrl.replace(/^https?:\/\/(?:www\.)?/, '').replace(/\/$/, ''));
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={`${preset.statusLabel} — ${preset.notes}`}
+                      onClick={() => {
+                        setSingleUrl(preset.singleSampleUrl);
+                        if (preset.status === 'cloudflare') {
+                          setSingleUseHtml(true);
+                          onNotify(`${preset.name}: ${preset.statusLabel} — يمكنك لصق HTML أو ربط Worker.`);
+                        } else {
+                          onNotify(`${preset.name}: تم تحديد النطاق (${preset.activeOrigin}) — ${preset.statusLabel}`);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-[#D92321]/20 border-[#D92321]/60 text-white'
+                          : 'bg-[#0c1821] border-white/10 text-[#b7c9ef] hover:text-white hover:border-white/25'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${presetStatusColor(preset.status)}`} />
+                      <span className="font-latin">{preset.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {singleUseHtml && (
               <div className="space-y-2">
                 <label className="text-xs font-bold text-[#b7c9ef]">
@@ -1496,6 +1548,44 @@ export function AdvancedContentImporterPanel({
                   </select>
                 </div>
               )}
+            </div>
+
+            {/* Supported 11 Streaming Sites Preset Strip (Mode 2) */}
+            <div className="rounded-2xl bg-[#1a242e]/60 border border-white/[0.06] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-extrabold text-white">المواقع المدعومة للاستيراد الشامل (11 موقعاً)</span>
+                <span className="text-[#b7c9ef]/80">
+                  يضبط رابط الموقع النشط وأفضل وضع اكتشاف تلقائياً مع الحفاظ على جميع المحولات المدمجة
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BUILTIN_SITE_PRESETS.map((preset) => {
+                  const isActive = bulkSourceUrl.includes(preset.activeOrigin.replace(/^https?:\/\//, ''));
+                  return (
+                    <button
+                      key={`bulk-${preset.id}`}
+                      type="button"
+                      title={`${preset.statusLabel} — ${preset.notes}`}
+                      onClick={() => {
+                        setBulkSourceUrl(preset.bulkSampleUrl);
+                        setBulkSectionUrlsText(preset.bulkSampleUrl !== `${preset.activeOrigin}/` ? preset.bulkSampleUrl : '');
+                        setBulkDiscoveryMode('auto');
+                        setBulkUseAdapters(true);
+                        onNotify(`${preset.name}: ${preset.statusLabel}`);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-[#D92321]/20 border-[#D92321]/60 text-white'
+                          : 'bg-[#0c1821] border-white/10 text-[#b7c9ef] hover:text-white hover:border-white/25'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${presetStatusColor(preset.status)}`} />
+                      <span className="font-latin">{preset.name}</span>
+                      <span className="text-[10px] text-[#b7c9ef]/70">· {preset.statusLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">

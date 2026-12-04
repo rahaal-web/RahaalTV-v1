@@ -24,6 +24,16 @@ import {
   hasStrongMovieSignals,
   sanitizeCategoriesForKind,
 } from './catalogClassifier';
+import { resolveStaticMirrorUrl } from './builtinSiteAdapters';
+import {
+  decodeFromCharCodeScripts,
+  extractAnimeLuxeResolveRequests,
+  extractArbsdGatewayTarget,
+  extractLodynetPostDataServers,
+  extractTopCinemaAjaxServerRequests,
+  isParkedOrSeizedPage,
+  unwrapWrapperStreamUrl,
+} from './siteWatchExtractors';
 
 export function upgradeKnownImageUrlScraper(rawUrl: string | undefined | null): string {
   const clean = String(rawUrl || '').trim();
@@ -1305,8 +1315,11 @@ export function parseHtmlToMediaWithHintsBrowser(
   const serversMap = new Map<string, StreamServer>();
 
   const pushEmbedServer = (rawCandidate: string, preferredName?: string) => {
-    const cleanedCandidate = String(rawCandidate || '').replace(/&amp;/gi, '&').trim();
-    const src = resolveUrl(sourceUrl, cleanedCandidate);
+    const cleanedCandidate = unwrapWrapperStreamUrl(
+      String(rawCandidate || '').replace(/&amp;/gi, '&').trim()
+    );
+    const resolvedRaw = resolveUrl(sourceUrl, cleanedCandidate);
+    const src = unwrapWrapperStreamUrl(resolvedRaw);
     if (!src) return;
     if (/\.(jpg|jpeg|png|webp|gif|svg|ico)(\?|$)/i.test(src)) return;
     if (isYoutubeUrlBrowser(src)) {
@@ -1374,12 +1387,13 @@ export function parseHtmlToMediaWithHintsBrowser(
   // Scan clickable server buttons FIRST so real names, order, and qualities are preserved cleanly
   doc
     .querySelectorAll(
-      '[data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], li[data-src], button[data-src], a[data-src], .WatchList li[href], .WatchList li a[href], .servers li a[href]'
+      '[data-stream-url], [data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], li[data-src], button[data-src], a[data-src], .WatchList li[href], .WatchList li a[href], .servers li a[href]'
     )
     .forEach((el) => {
       if (el.tagName.toLowerCase() === 'img') return;
       if (el.closest('header, nav, footer, .ads, .banner, .pm-ads-banner, .trailer, #trailer')) return;
       const rawAttrVal =
+        el.getAttribute('data-stream-url') ||
         el.getAttribute('data-embed-url') ||
         el.getAttribute('data-embed') ||
         el.getAttribute('data-iframe') ||
@@ -1414,9 +1428,22 @@ export function parseHtmlToMediaWithHintsBrowser(
       const iframeMatch = candidateUrl.match(/src=["']([^"']+)["']/i);
       if (iframeMatch) candidateUrl = iframeMatch[1];
 
-      const btnText = extractCleanElementLabelBrowser(el);
+      const attrLbl = cleanText(el.getAttribute('data-server-label'));
+      const attrQual = cleanText(el.getAttribute('data-server-quality'));
+      const btnText = attrLbl
+        ? attrQual
+          ? `${attrLbl} ${attrQual}`
+          : attrLbl
+        : extractCleanElementLabelBrowser(el);
+
+      const isTopCinemaAjaxItem =
+        el.classList.contains('server--item') &&
+        Boolean(el.getAttribute('data-id')) &&
+        el.getAttribute('data-server') !== null;
+      const isAnimeLuxeAjaxItem = el.getAttribute('data-source-index') !== null;
 
       if (/^[0-9a-zA-Z_-]{1,24}$/.test(candidateUrl) && !/[./:?]/.test(candidateUrl)) {
+        if (isTopCinemaAjaxItem || isAnimeLuxeAjaxItem) return;
         if (!seenAjaxIds.has(candidateUrl)) {
           seenAjaxIds.add(candidateUrl);
           ajaxEmbedIds.push({ id: candidateUrl, label: btnText || `سيرفر ${ajaxEmbedIds.length + 1}` });
@@ -1558,6 +1585,25 @@ export function parseHtmlToMediaWithHintsBrowser(
       const cand = anyMatch[0].replace(/[;,]+$/, '');
       if (isKnownVideoEmbedUrlBrowser(cand) && !IGNORED_EMBED_HOSTS_BROWSER_REGEX.test(cand)) {
         pushEmbedServer(cand);
+      }
+    }
+
+    // Lodynet PostData.ServersWatch + TokenPlus1/TokenVidlo
+    for (const lodySrv of extractLodynetPostDataServers(scriptText)) {
+      pushEmbedServer(lodySrv.url, lodySrv.name);
+    }
+
+    // MyCima / obfuscated String.fromCharCode HTML chunks
+    for (const decodedChunk of decodeFromCharCodeScripts(scriptText)) {
+      const subIframeRe = /<(?:iframe|embed|source|video)[^>]+src=["']([^"'\s<>]+)["']/gi;
+      let sfm: RegExpExecArray | null;
+      let foundIframe = false;
+      while ((sfm = subIframeRe.exec(decodedChunk)) !== null) {
+        foundIframe = true;
+        pushEmbedServer(sfm[1]);
+      }
+      if (!foundIframe && /^https?:\/\//i.test(decodedChunk.trim())) {
+        pushEmbedServer(decodedChunk.trim());
       }
     }
   });
@@ -2257,6 +2303,19 @@ export function extractListingLinksAndPaginationBrowser(html: string, pageUrl: s
     '.entry-box a[href]',
     '.cinema-poster-slide a[href]',
     '.cinema-card a[href]',
+    '.Small--Box a[href]',
+    '.ItemPinnedField a[href]',
+    '.sv-trend-item a[href]',
+    '.GridItem a[href]',
+    '.Thumb--GridItem a[href]',
+    '.movie__block a[href]',
+    '.BoxItem a[href]',
+    '.anime-card a[href]',
+    '.episode-card a[href]',
+    '.signal-card a[href]',
+    'li.movieItem a[href]',
+    '.content-box a[href]',
+    '.show-card a[href]',
     '.pm-video-thumb a[href]',
     '.pm-li-video a[href]',
     'a[href*="watch.php?vid="]',
@@ -2280,7 +2339,7 @@ export function extractListingLinksAndPaginationBrowser(html: string, pageUrl: s
       if (cards.has(cleanHref)) return;
 
       const parentCard = el.closest(
-        '.entry-box, .cinema-poster-slide, .cinema-card, .pm-li-video, .pm-video-thumb, article, .post, .movie, .card, .item, .block'
+        '.entry-box, .cinema-poster-slide, .cinema-card, .Small--Box, .ItemPinnedField, .sv-trend-item, .GridItem, .Thumb--GridItem, .movie__block, .BoxItem, .anime-card, .episode-card, .signal-card, li.movieItem, .content-box, .show-card, .pm-li-video, .pm-video-thumb, article, .post, .movie, .card, .item, .block'
       );
       const imgEls = [
         ...Array.from(el.querySelectorAll('img')),
@@ -2386,9 +2445,39 @@ function isChallengeOrErrorHtml(text: string): boolean {
 
 export async function fetchViaBrowserOrCorsRelay(
   targetUrl: string,
-  timeoutMs = 11000
+  timeoutMs = 11000,
+  allowMirrorFallback = true
 ): Promise<{ ok: boolean; status: number; text: string; finalUrl?: string }> {
   const customBase = getCustomApiBaseUrl();
+
+  const resolveGatewayOrMirrorBrowser = async (
+    text: string,
+    status: number,
+    finalUrl: string
+  ): Promise<{ ok: boolean; status: number; text: string; finalUrl?: string } | null> => {
+    const stub = isParkedOrSeizedPage(text, finalUrl);
+    if (stub.isStub && stub.reason === 'seized') {
+      return { ok: false, status: 451, text, finalUrl };
+    }
+    if (stub.isStub && stub.reason === 'parked' && allowMirrorFallback) {
+      const mirror = resolveStaticMirrorUrl(finalUrl);
+      if (mirror && mirror !== finalUrl) {
+        return fetchViaBrowserOrCorsRelay(mirror, timeoutMs, false);
+      }
+    }
+    const gwNext = extractArbsdGatewayTarget(text, finalUrl);
+    if (gwNext && gwNext !== finalUrl && allowMirrorFallback) {
+      return fetchViaBrowserOrCorsRelay(gwNext, timeoutMs, false);
+    }
+    if (status >= 400 && allowMirrorFallback) {
+      const mirror = resolveStaticMirrorUrl(finalUrl);
+      if (mirror && mirror !== finalUrl) {
+        return fetchViaBrowserOrCorsRelay(mirror, timeoutMs, false);
+      }
+    }
+    return null;
+  };
+
   if (customBase) {
     try {
       const workerUrl = `${customBase}/?url=${encodeURIComponent(targetUrl)}`;
@@ -2396,6 +2485,8 @@ export async function fetchViaBrowserOrCorsRelay(
       if (res.ok) {
         const text = await res.text();
         const finalUrl = res.headers.get('X-Final-Url') || targetUrl;
+        const special = await resolveGatewayOrMirrorBrowser(text, res.status, finalUrl);
+        if (special) return special;
         if (!isChallengeOrErrorHtml(text)) {
           return { ok: true, status: res.status, text, finalUrl };
         }
@@ -2415,8 +2506,11 @@ export async function fetchViaBrowserOrCorsRelay(
       const directRes = await fetchWithTimeout(targetUrl, Math.min(timeoutMs, 6500));
       if (directRes.ok) {
         const text = await directRes.text();
+        const finalUrl = directRes.url || targetUrl;
+        const special = await resolveGatewayOrMirrorBrowser(text, directRes.status, finalUrl);
+        if (special) return special;
         if (!isChallengeOrErrorHtml(text)) {
-          return { ok: true, status: directRes.status, text };
+          return { ok: true, status: directRes.status, text, finalUrl };
         }
       }
     } catch {
@@ -2450,22 +2544,34 @@ export async function fetchViaBrowserOrCorsRelay(
       if (relay.kind === 'allorigins_json') {
         const json = (await res.json()) as {
           contents?: string;
-          status?: { http_code?: number };
+          status?: { http_code?: number; url?: string };
         };
         const contents = json?.contents || '';
         const upstreamCode = Number(json?.status?.http_code || 200);
+        const resolvedUrl = json?.status?.url || targetUrl;
+        const special = await resolveGatewayOrMirrorBrowser(contents, upstreamCode, resolvedUrl);
+        if (special) return special;
         if (upstreamCode < 400 && !isChallengeOrErrorHtml(contents)) {
-          return { ok: true, status: upstreamCode, text: contents };
+          return { ok: true, status: upstreamCode, text: contents, finalUrl: resolvedUrl };
         }
         continue;
       }
 
       const text = await res.text();
+      const special = await resolveGatewayOrMirrorBrowser(text, res.status, targetUrl);
+      if (special) return special;
       if (!isChallengeOrErrorHtml(text)) {
-        return { ok: true, status: res.status, text };
+        return { ok: true, status: res.status, text, finalUrl: targetUrl };
       }
     } catch {
       // Try next relay
+    }
+  }
+
+  if (allowMirrorFallback) {
+    const mirror = resolveStaticMirrorUrl(targetUrl);
+    if (mirror && mirror !== targetUrl) {
+      return fetchViaBrowserOrCorsRelay(mirror, timeoutMs, false);
     }
   }
 
@@ -3080,6 +3186,103 @@ function canonicalizeCompareUrlBrowser(rawUrl?: string): string {
   }
 }
 
+export async function resolveDynamicSiteServersBrowser(
+  html: string,
+  pageUrl: string,
+  defaultQuality = '1080p'
+): Promise<StreamServer[]> {
+  const out: StreamServer[] = [];
+  const seenUrls = new Set<string>();
+  let sourceOrigin = '';
+  try {
+    sourceOrigin = new URL(pageUrl).origin;
+  } catch {
+    return out;
+  }
+
+  const pushDyn = (rawUrl: string, label: string, qOverride?: string) => {
+    const resolved = unwrapWrapperStreamUrl(resolveUrl(pageUrl, rawUrl.replace(/&amp;/gi, '&')));
+    if (!resolved || !/^https?:\/\//i.test(resolved)) return;
+    if (seenUrls.has(resolved) || isLikelyNonVideoWebsiteUrl(resolved, sourceOrigin) || isYoutubeUrlBrowser(resolved)) {
+      return;
+    }
+    seenUrls.add(resolved);
+    const seqNum = out.length + 1;
+    const isDirect = /\.(mp4|m3u8|webm|ogg)(\?|$)/i.test(resolved);
+    const quality = qOverride || extractBrowserServerQuality(label, defaultQuality);
+    out.push({
+      id: `srv-dyn-${seqNum}`,
+      name: cleanBrowserServerName(label, resolved, seqNum - 1),
+      mode: isDirect ? 'url' : 'embed',
+      url: resolved,
+      embedCode: isDirect ? '' : `<iframe src="${resolved}" frameborder="0" allowfullscreen></iframe>`,
+      quality,
+      speed: 'سريع',
+      tag: isDirect ? 'MP4' : quality,
+    });
+  };
+
+  // 1. TopCinema Ajaxat/Single/Server.php (direct browser fetch if CORS permits)
+  const tcBatch = extractTopCinemaAjaxServerRequests(html, pageUrl);
+  if (tcBatch && tcBatch.items.length > 0) {
+    try {
+      const host = new URL(tcBatch.endpoint).hostname;
+      if (!isBlockedHost(host)) {
+        for (const item of tcBatch.items.slice(0, 12)) {
+          try {
+            const res = await fetchWithTimeout(tcBatch.endpoint, 6000, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              body: `id=${encodeURIComponent(item.id)}&i=${encodeURIComponent(item.serverIndex)}`,
+            });
+            if (!res.ok) continue;
+            const body = await res.text();
+            const srcMatch = body.match(/src\s*=\s*["']([^"']+)["']/i);
+            const direct = body.trim().match(/^(https?:\/\/[^\s"'<>]+)$/i)?.[1];
+            if (srcMatch?.[1]) pushDyn(srcMatch[1], item.name);
+            else if (direct) pushDyn(direct, item.name);
+          } catch {
+            // ignore CORS/network errors in static browser mode
+          }
+        }
+      }
+    } catch {
+      // ignore invalid endpoint
+    }
+  }
+
+  // 2. AnimeLuxe mirai-signal/v1/.../resolve (empty POST)
+  const alBatch = extractAnimeLuxeResolveRequests(html, pageUrl);
+  if (alBatch && alBatch.items.length > 0 && out.length === 0) {
+    for (const item of alBatch.items.slice(0, 12)) {
+      try {
+        const host = new URL(item.endpoint).hostname;
+        if (isBlockedHost(host)) continue;
+        const res = await fetchWithTimeout(item.endpoint, 6000, {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          streams?: Array<{ url?: string }>;
+          fallback?: { url?: string };
+          url?: string;
+          provider?: string;
+        };
+        const u = json?.streams?.[0]?.url || json?.fallback?.url || json?.url || '';
+        if (u) pushDyn(u, json?.provider || item.name, item.quality);
+      } catch {
+        // ignore CORS/network errors
+      }
+    }
+  }
+
+  return out;
+}
+
 export async function scrapeFullItemInBrowser(
   mainUrl: string,
   mainHtml: string,
@@ -3271,6 +3474,15 @@ export async function scrapeFullItemInBrowser(
         }
       } catch {
         // non-fatal
+      }
+    }
+  }
+
+  if (media.servers.length === 0) {
+    const dynServers = await resolveDynamicSiteServersBrowser(mainHtml, mainUrl, media.quality);
+    for (const ds of dynServers) {
+      if (!media.servers.some((s) => s.url === ds.url)) {
+        media.servers.push(ds);
       }
     }
   }

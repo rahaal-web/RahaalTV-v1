@@ -29,8 +29,14 @@ import {
   isLikelyNonVideoWebsiteUrl,
   normalizeArabicDigitsBrowser,
   parseHtmlToMediaWithHintsBrowser,
+  resolveDynamicSiteServersBrowser,
   resolveUrlBrowser,
 } from './clientScraper';
+import {
+  decodeFromCharCodeScripts,
+  extractLodynetPostDataServers,
+  unwrapWrapperStreamUrl,
+} from './siteWatchExtractors';
 import {
   hasStrongMovieSignals,
   sanitizeCategoriesForKind,
@@ -316,8 +322,10 @@ function extractServersWithAdapterBrowser(
     let candidate = decodeMultiLayer(rawUrlOrCode);
     const iframeMatch = candidate.match(/<iframe[^>]+src=["']([^"']+)["']/i);
     if (iframeMatch?.[1]) candidate = iframeMatch[1].trim();
-    const resolved = resolveUrlBrowser(sourceUrl, candidate.replace(/&amp;/gi, '&'));
+    candidate = unwrapWrapperStreamUrl(candidate);
+    let resolved = resolveUrlBrowser(sourceUrl, candidate.replace(/&amp;/gi, '&'));
     if (!resolved) return;
+    resolved = unwrapWrapperStreamUrl(resolved);
     if (/\.(jpg|jpeg|png|webp|gif|svg|ico)(\?|$)/i.test(resolved)) return;
     if (isYoutubeUrl(resolved)) return;
     if (isInvalidServerCandidateUrl(resolved, sourceOrigin)) return;
@@ -344,6 +352,7 @@ function extractServersWithAdapterBrowser(
   const urlAttrs = Array.from(
     new Set([
       ...(adapter.serverRules.urlAttributes || []),
+      'data-stream-url',
       'data-embed-url',
       'data-embed',
       'data-iframe',
@@ -403,7 +412,12 @@ function extractServersWithAdapterBrowser(
     }
 
     let label = '';
-    if (nameSel) {
+    const attrLbl = cleanTextBrowser(el.getAttribute('data-server-label'));
+    const attrQual = cleanTextBrowser(el.getAttribute('data-server-quality'));
+    if (attrLbl) {
+      label = attrQual ? `${attrLbl} ${attrQual}` : attrLbl;
+    }
+    if (!label && nameSel) {
       const matchedNameEl = safeQueryAll(el, nameSel)[0];
       if (matchedNameEl) label = cleanTextBrowser(matchedNameEl.textContent);
     }
@@ -417,10 +431,17 @@ function extractServersWithAdapterBrowser(
       }
     }
 
+    const isTopCinemaAjaxItem =
+      el.classList.contains('server--item') &&
+      Boolean(el.getAttribute('data-id')) &&
+      el.getAttribute('data-server') !== null;
+    const isAnimeLuxeAjaxItem = el.getAttribute('data-source-index') !== null;
+
     for (const attr of urlAttrs) {
       const val = el.getAttribute(attr);
       if (val && val.trim()) {
         if (attr === adapter.serverRules.ajaxIdAttribute && /^[0-9a-zA-Z_-]{1,24}$/.test(val.trim())) {
+          if (isTopCinemaAjaxItem || isAnimeLuxeAjaxItem) return;
           if (!seenAjaxIds.has(val.trim())) {
             seenAjaxIds.add(val.trim());
             ajaxIds.push({ id: val.trim(), label });
@@ -428,6 +449,7 @@ function extractServersWithAdapterBrowser(
           continue;
         }
         if (/^[0-9a-zA-Z_-]{1,24}$/.test(val.trim()) && !/[./:?]/.test(val)) {
+          if (isTopCinemaAjaxItem || isAnimeLuxeAjaxItem) return;
           if (!seenAjaxIds.has(val.trim())) {
             seenAjaxIds.add(val.trim());
             ajaxIds.push({ id: val.trim(), label });
@@ -477,7 +499,7 @@ function extractServersWithAdapterBrowser(
 
   safeQueryAll(
     doc,
-    '[data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], .WatchList li, li[data-src], button[data-src], a[data-src]'
+    '[data-stream-url], [data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], .WatchList li, li[data-src], button[data-src], a[data-src]'
   ).forEach(inspectElementForServer);
 
   doc
@@ -582,6 +604,23 @@ function extractServersWithAdapterBrowser(
       const cand = anym[0].replace(/[;,]+$/, '');
       if (isKnownVideoEmbedUrlBrowser(cand) && !IGNORED_AD_OR_SOCIAL_HOSTS.test(cand)) {
         pushServer(cand);
+      }
+    }
+
+    for (const lodySrv of extractLodynetPostDataServers(rawScript)) {
+      pushServer(lodySrv.url, lodySrv.name);
+    }
+
+    for (const decodedChunk of decodeFromCharCodeScripts(rawScript)) {
+      const subIframeRe = /<(?:iframe|embed|source|video)[^>]+src=["']([^"'\s<>]+)["']/gi;
+      let sfm: RegExpExecArray | null;
+      let foundIframe = false;
+      while ((sfm = subIframeRe.exec(decodedChunk)) !== null) {
+        foundIframe = true;
+        pushServer(sfm[1]);
+      }
+      if (!foundIframe && /^https?:\/\//i.test(decodedChunk.trim())) {
+        pushServer(decodedChunk.trim());
       }
     }
   });
@@ -1889,6 +1928,15 @@ export async function executeAdapterScrapeInBrowser(params: {
     }
   }
 
+  if (rawRootServers.length === 0) {
+    const dynRoot = await resolveDynamicSiteServersBrowser(html, effectiveUrl, media.quality);
+    for (const ds of dynRoot) {
+      if (!rawRootServers.some((x) => x.url === ds.url)) {
+        rawRootServers.push(ds);
+      }
+    }
+  }
+
   const failedServers: FailedServerReport[] = [];
   const rootVerify = await verifyServersBrowserList(
     rawRootServers,
@@ -2160,6 +2208,15 @@ export async function executeAdapterScrapeInBrowser(params: {
                   }
                 }
               }
+            }
+
+            if (epRawServers.length === 0) {
+              const dynEp = await resolveDynamicSiteServersBrowser(
+                epRes.text,
+                epRes.finalUrl || originalEpUrl,
+                media.quality
+              );
+              epRawServers.push(...dynEp);
             }
 
             const epVerified = await verifyServersBrowserList(

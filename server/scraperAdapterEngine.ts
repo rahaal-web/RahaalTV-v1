@@ -27,6 +27,20 @@ import {
   hasStrongMovieSignals,
   sanitizeCategoriesForKind,
 } from '../src/lib/catalogClassifier.ts';
+import {
+  mergeWithBuiltinAdapters,
+  resolveStaticMirrorUrl,
+} from '../src/lib/builtinSiteAdapters.ts';
+import {
+  decodeFromCharCodeScripts,
+  extractAnimeLuxeResolveRequests,
+  extractArbsdGatewayTarget,
+  extractLodynetPostDataServers,
+  extractTopCinemaAjaxServerRequests,
+  isCloudflareChallengePage,
+  isParkedOrSeizedPage,
+  unwrapWrapperStreamUrl,
+} from '../src/lib/siteWatchExtractors.ts';
 
 const ADAPTER_CACHE_FILE = path.resolve(process.cwd(), '.rahaltv-adapters.json');
 
@@ -146,17 +160,19 @@ let cacheLoaded = false;
 export function loadCachedAdaptersFromDisk(): ScraperAdapter[] {
   if (cacheLoaded) return cachedAdapters;
   cacheLoaded = true;
+  let diskAdapters: ScraperAdapter[] = [];
   try {
     if (fs.existsSync(ADAPTER_CACHE_FILE)) {
       const raw = fs.readFileSync(ADAPTER_CACHE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
-        cachedAdapters = parsed.map((a) => normalizeScraperAdapter(a as Partial<ScraperAdapter>));
+        diskAdapters = parsed.map((a) => normalizeScraperAdapter(a as Partial<ScraperAdapter>));
       }
     }
   } catch {
-    cachedAdapters = [];
+    diskAdapters = [];
   }
+  cachedAdapters = mergeWithBuiltinAdapters(diskAdapters);
   return cachedAdapters;
 }
 
@@ -165,10 +181,11 @@ export function syncCachedAdapters(adapters: Partial<ScraperAdapter>[]): Scraper
     .filter((a) => a && (a.domain || a.sampleUrl || a.id))
     .slice(0, 150)
     .map((a) => normalizeScraperAdapter(a));
-  cachedAdapters = normalized;
+  const merged = mergeWithBuiltinAdapters(normalized);
+  cachedAdapters = merged;
   cacheLoaded = true;
   try {
-    fs.writeFileSync(ADAPTER_CACHE_FILE, JSON.stringify(normalized, null, 2), 'utf-8');
+    fs.writeFileSync(ADAPTER_CACHE_FILE, JSON.stringify(merged, null, 2), 'utf-8');
   } catch {
     // Non-fatal in read-only runtimes
   }
@@ -404,8 +421,9 @@ export async function safeFetchRemoteText(
   targetUrl: string,
   options?: {
     timeoutMs?: number;
-    referer?: string;
+    referer?: string | null;
     delayMs?: number;
+    allowMirrorFallback?: boolean;
   }
 ): Promise<{
   ok: boolean;
@@ -416,87 +434,177 @@ export async function safeFetchRemoteText(
   isProtected: boolean;
   errorReason?: string;
 }> {
-  let parsed: URL;
-  try {
-    parsed = new URL(targetUrl);
-  } catch {
-    return {
-      ok: false,
-      status: 0,
-      finalUrl: targetUrl,
-      text: '',
-      contentType: '',
-      isProtected: false,
-      errorReason: 'صيغة الرابط غير صحيحة.',
-    };
-  }
+  let currentUrl = targetUrl;
+  const allowMirror = options?.allowMirrorFallback !== false;
 
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    return {
-      ok: false,
-      status: 0,
-      finalUrl: targetUrl,
-      text: '',
-      contentType: '',
-      isProtected: false,
-      errorReason: 'البروتوكول المسموح HTTP أو HTTPS فقط.',
-    };
-  }
-
-  const slot = await domainRateLimiter.waitForSlot(targetUrl, options?.delayMs ?? 200);
-  if (!slot.allowed) {
-    return {
-      ok: false,
-      status: 429,
-      finalUrl: targetUrl,
-      text: '',
-      contentType: '',
-      isProtected: true,
-      errorReason: slot.reason,
-    };
-  }
-
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const reqHeaders: Record<string, string> = { ...FETCH_HEADERS };
-    if (options?.referer) reqHeaders.Referer = options.referer;
-
-    const response = await fetch(parsed.toString(), {
-      signal: controller.signal,
-      redirect: 'follow',
-      headers: reqHeaders,
+  const tryStaticMirror = async (fromUrl: string): ReturnType<typeof safeFetchRemoteText> | null => {
+    if (!allowMirror) return null;
+    const mirrorUrl = resolveStaticMirrorUrl(fromUrl);
+    if (!mirrorUrl || mirrorUrl === fromUrl) return null;
+    return safeFetchRemoteText(mirrorUrl, {
+      ...options,
+      allowMirrorFallback: false,
+      referer: options?.referer === null ? null : new URL(mirrorUrl).origin + '/',
     });
-    const contentType = response.headers.get('content-type') || '';
-    const text = await response.text();
-    const prot = detectProtectionChallenge(response.status, text, response.headers);
+  };
 
-    return {
-      ok: response.ok && !prot.isProtected,
-      status: response.status,
-      finalUrl: response.url || targetUrl,
-      text,
-      contentType,
-      isProtected: prot.isProtected,
-      errorReason: prot.reason || (!response.ok ? `استجاب الخادم برمز HTTP ${response.status}` : undefined),
-    };
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    return {
-      ok: false,
-      status: 0,
-      finalUrl: targetUrl,
-      text: '',
-      contentType: '',
-      isProtected: false,
-      errorReason: isAbort
-        ? `انتهت مهلة الاتصال بالخادم (${Math.round(timeoutMs / 1000)} ثوانٍ)`
-        : `تعذر الاتصال بالخادم: ${err instanceof Error ? err.message : 'خطأ شبكة'}`,
-    };
-  } finally {
-    clearTimeout(timer);
+  for (let hop = 0; hop < 4; hop++) {
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        finalUrl: currentUrl,
+        text: '',
+        contentType: '',
+        isProtected: false,
+        errorReason: 'صيغة الرابط غير صحيحة.',
+      };
+    }
+
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return {
+        ok: false,
+        status: 0,
+        finalUrl: currentUrl,
+        text: '',
+        contentType: '',
+        isProtected: false,
+        errorReason: 'البروتوكول المسموح HTTP أو HTTPS فقط.',
+      };
+    }
+
+    const slot = await domainRateLimiter.waitForSlot(currentUrl, options?.delayMs ?? 200);
+    if (!slot.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        finalUrl: currentUrl,
+        text: '',
+        contentType: '',
+        isProtected: true,
+        errorReason: slot.reason,
+      };
+    }
+
+    const timeoutMs = options?.timeoutMs ?? 12000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const reqHeaders: Record<string, string> = { ...FETCH_HEADERS };
+      if (options?.referer === undefined) {
+        reqHeaders.Referer = `${parsed.origin}/`;
+      } else if (options.referer) {
+        reqHeaders.Referer = options.referer;
+      }
+
+      const response = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: reqHeaders,
+      });
+      const contentType = response.headers.get('content-type') || '';
+      const text = await response.text();
+      const finalUrl = response.url || currentUrl;
+
+      if (finalUrl) {
+        try {
+          if (isBlockedHostEnhanced(new URL(finalUrl).hostname)) {
+            return {
+              ok: false,
+              status: 403,
+              finalUrl,
+              text: '',
+              contentType: '',
+              isProtected: true,
+              errorReason: 'لا يُسمح بإعادة التوجيه لنطاق داخلي (SSRF guard).',
+            };
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const stubCheck = isParkedOrSeizedPage(text, finalUrl);
+      if (stubCheck.isStub && stubCheck.reason === 'seized') {
+        return {
+          ok: false,
+          status: response.status,
+          finalUrl,
+          text,
+          contentType,
+          isProtected: true,
+          errorReason: 'النطاق مصادَر (ACE) ولا يحتوي على محتوى — يدعم المحول المرايا البديلة أو لصق HTML.',
+        };
+      }
+      if (stubCheck.isStub && stubCheck.reason === 'parked') {
+        const mirrored = await tryStaticMirror(currentUrl);
+        if (mirrored && mirrored.ok) return mirrored;
+        return {
+          ok: false,
+          status: response.status,
+          finalUrl,
+          text,
+          contentType,
+          isProtected: false,
+          errorReason: 'النطاق متوقف (صفحة انتظار / Parked Domain) ولا يحتوي على محتوى.',
+        };
+      }
+
+      const gatewayNext = response.ok ? extractArbsdGatewayTarget(text, finalUrl) : null;
+      if (gatewayNext && gatewayNext !== currentUrl) {
+        currentUrl = gatewayNext;
+        continue;
+      }
+
+      const prot = detectProtectionChallenge(response.status, text, response.headers);
+      if ((prot.isProtected || isCloudflareChallengePage(response.status, text)) && allowMirror) {
+        // E.g. my-cima.net blocked by CF -> mycima.design works directly
+        const mirrored = await tryStaticMirror(currentUrl);
+        if (mirrored && mirrored.ok) return mirrored;
+      }
+
+      return {
+        ok: response.ok && !prot.isProtected,
+        status: response.status,
+        finalUrl,
+        text,
+        contentType,
+        isProtected: prot.isProtected,
+        errorReason: prot.reason || (!response.ok ? `استجاب الخادم برمز HTTP ${response.status}` : undefined),
+      };
+    } catch (err) {
+      const mirrored = await tryStaticMirror(currentUrl);
+      if (mirrored && mirrored.ok) return mirrored;
+
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      return {
+        ok: false,
+        status: 0,
+        finalUrl: currentUrl,
+        text: '',
+        contentType: '',
+        isProtected: false,
+        errorReason: isAbort
+          ? `انتهت مهلة الاتصال بالخادم (${Math.round(timeoutMs / 1000)} ثوانٍ)`
+          : `تعذر الاتصال بالخادم: ${err instanceof Error ? err.message : 'خطأ شبكة'}`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  return {
+    ok: false,
+    status: 310,
+    finalUrl: currentUrl,
+    text: '',
+    contentType: '',
+    isProtected: false,
+    errorReason: 'تجاوز عدد تحويلات البوابة المسموح به.',
+  };
 }
 
 // ----------------- Baseline Scraper Function Type -----------------
@@ -744,6 +852,7 @@ export function extractServersWithAdapter(
     let candidate = decodeMaybeBase64(rawUrlOrCode);
     const iframeMatch = candidate.match(/src\s*=\s*["']([^"']+)["']/i);
     if (iframeMatch?.[1]) candidate = iframeMatch[1];
+    candidate = unwrapWrapperStreamUrl(candidate);
 
     // Check short AJAX ID (e.g. data-embed="173411")
     if (/^[0-9a-zA-Z_-]{1,24}$/.test(candidate.trim()) && !/[./:?]/.test(candidate.trim())) {
@@ -758,8 +867,9 @@ export function extractServersWithAdapter(
       return;
     }
 
-    const resolved = resolveUrl(sourceUrl, candidate.replace(/&amp;/gi, '&'));
+    let resolved = resolveUrl(sourceUrl, candidate.replace(/&amp;/gi, '&'));
     if (!resolved) return;
+    resolved = unwrapWrapperStreamUrl(resolved);
     if (/\.(jpg|jpeg|png|webp|gif|svg|ico)(\?|$)/i.test(resolved)) return;
     if (isYoutubeUrl(resolved)) return;
     if (seenUrls.has(resolved) || isLikelyNonVideoWebsiteUrl(resolved, sourceOrigin)) return;
@@ -785,6 +895,7 @@ export function extractServersWithAdapter(
   const urlAttrs = Array.from(
     new Set([
       ...(adapter.serverRules.urlAttributes || []),
+      'data-stream-url',
       'data-embed-url',
       'data-embed',
       'data-iframe',
@@ -855,7 +966,12 @@ export function extractServersWithAdapter(
     }
 
     let label = '';
-    if (nameSel) {
+    const attrServerLabel = cleanText($el.attr('data-server-label'));
+    const attrServerQuality = cleanText($el.attr('data-server-quality'));
+    if (attrServerLabel) {
+      label = attrServerQuality ? `${attrServerLabel} ${attrServerQuality}` : attrServerLabel;
+    }
+    if (!label && nameSel) {
       try {
         label = cleanText($el.find(nameSel).first().text());
       } catch {
@@ -868,11 +984,17 @@ export function extractServersWithAdapter(
       label = cleanText($clone.text()) || cleanText($el.attr('title')) || '';
     }
 
+    // TopCinema (.server--item[data-id][data-server]) and AnimeLuxe ([data-source-index]) use dedicated site APIs
+    const isTopCinemaAjaxItem =
+      $el.hasClass('server--item') && Boolean($el.attr('data-id')) && $el.attr('data-server') !== undefined;
+    const isAnimeLuxeAjaxItem = $el.attr('data-source-index') !== undefined;
+
     // Check configured attributes
     for (const attr of urlAttrs) {
       const val = $el.attr(attr);
       if (val && val.trim()) {
         if (attr === adapter.serverRules.ajaxIdAttribute && /^[0-9a-zA-Z_-]{1,24}$/.test(val.trim())) {
+          if (isTopCinemaAjaxItem || isAnimeLuxeAjaxItem) return;
           if (!seenAjaxIds.has(val.trim())) {
             seenAjaxIds.add(val.trim());
             ajaxIds.push({ id: val.trim(), label: label || `سيرفر ${ajaxIds.length + 1}` });
@@ -928,7 +1050,7 @@ export function extractServersWithAdapter(
 
   // 2. Fallback attribute scan across common interactive server tags (catches data-embed-url etc.)
   $(
-    '[data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], .WatchList li, li[data-src], button[data-src], a[data-src]'
+    '[data-stream-url], [data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], .WatchList li, li[data-src], button[data-src], a[data-src]'
   ).each((_, el) => inspectElementForServer(el));
 
   // 2b. <select> dropdown servers (excluding season/episode selects)
@@ -1044,12 +1166,169 @@ export function extractServersWithAdapter(
         pushServer(cand);
       }
     }
+
+    // Lodynet PostData.ServersWatch + TokenPlus1/TokenVidlo base64 array
+    for (const lodySrv of extractLodynetPostDataServers(rawScript)) {
+      pushServer(lodySrv.url, lodySrv.name);
+    }
+
+    // MyCima / obfuscated String.fromCharCode HTML arrays
+    for (const decodedChunk of decodeFromCharCodeScripts(rawScript)) {
+      const subIframeRe = /<(?:iframe|embed|source|video)[^>]+src=["']([^"'\s<>]+)["']/gi;
+      let sfm: RegExpExecArray | null;
+      let foundIframeInChunk = false;
+      while ((sfm = subIframeRe.exec(decodedChunk)) !== null) {
+        foundIframeInChunk = true;
+        pushServer(sfm[1]);
+      }
+      if (!foundIframeInChunk && /^https?:\/\//i.test(decodedChunk.trim())) {
+        pushServer(decodedChunk.trim());
+      }
+    }
   }
 
   return {
     servers: servers.slice(0, adapter.serverRules.maxServersPerEpisode || 30),
     ajaxIds: ajaxIds.slice(0, 20),
   };
+}
+
+async function resolveDynamicAdapterSiteServers(
+  html: string,
+  pageUrl: string,
+  adapter: ScraperAdapter,
+  defaultQuality = '1080p'
+): Promise<BaselineScrapedMedia['servers']> {
+  const out: BaselineScrapedMedia['servers'] = [];
+  const seenUrls = new Set<string>();
+  let sourceOrigin = '';
+  try {
+    sourceOrigin = new URL(pageUrl).origin;
+  } catch {
+    return out;
+  }
+
+  const pushDynamic = (rawUrl: string, label: string, qOverride?: string) => {
+    const resolved = unwrapWrapperStreamUrl(resolveUrl(pageUrl, rawUrl.replace(/&amp;/gi, '&')));
+    if (!resolved || !/^https?:\/\//i.test(resolved)) return;
+    if (seenUrls.has(resolved) || isLikelyNonVideoWebsiteUrl(resolved, sourceOrigin) || isYoutubeUrl(resolved)) {
+      return;
+    }
+    seenUrls.add(resolved);
+    const seq = out.length + 1;
+    const isDirect = /\.(mp4|m3u8|webm|ogg)(\?|$)/i.test(resolved);
+    const quality = qOverride || extractServerQualityFromLabel(label, defaultQuality || '1080p');
+    out.push({
+      id: `srv-dyn-${seq}`,
+      name: cleanExtractedServerName(label, resolved, seq - 1, adapter.serverRules.preserveServerNames),
+      mode: isDirect ? 'url' : 'embed',
+      url: resolved,
+      embedCode: isDirect ? '' : `<iframe src="${resolved}" frameborder="0" allowfullscreen></iframe>`,
+      quality,
+      speed: 'سريع',
+      tag: isDirect ? 'MP4' : quality || 'HD',
+    });
+  };
+
+  // 1. TopCinema POST Ajaxat/Single/Server.php (id=<post_id>&i=<server_index>)
+  const topCinemaBatch = extractTopCinemaAjaxServerRequests(html, pageUrl);
+  if (topCinemaBatch && topCinemaBatch.items.length > 0) {
+    try {
+      const epHost = new URL(topCinemaBatch.endpoint).hostname;
+      if (!isBlockedHostEnhanced(epHost)) {
+        const CONCURRENCY = 4;
+        for (let i = 0; i < topCinemaBatch.items.length; i += CONCURRENCY) {
+          const chunk = topCinemaBatch.items.slice(i, i + CONCURRENCY);
+          await Promise.all(
+            chunk.map(async (item) => {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 7000);
+              try {
+                const res = await fetch(topCinemaBatch.endpoint, {
+                  method: 'POST',
+                  signal: controller.signal,
+                  headers: {
+                    ...FETCH_HEADERS,
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Referer: pageUrl,
+                    Origin: sourceOrigin,
+                  },
+                  body: `id=${encodeURIComponent(item.id)}&i=${encodeURIComponent(item.serverIndex)}`,
+                });
+                if (!res.ok) return;
+                const body = await res.text();
+                const srcMatch = body.match(/src\s*=\s*["']([^"']+)["']/i);
+                const directUrl = body.trim().match(/^(https?:\/\/[^\s"'<>]+)$/i)?.[1];
+                if (srcMatch?.[1]) {
+                  pushDynamic(srcMatch[1], item.name);
+                } else if (directUrl) {
+                  pushDynamic(directUrl, item.name);
+                }
+              } catch {
+                // skip failed server slot
+              } finally {
+                clearTimeout(timer);
+              }
+            })
+          );
+        }
+      }
+    } catch {
+      // ignore invalid TopCinema endpoint
+    }
+  }
+
+  // 2. AnimeLuxe POST /wp-json/mirai-signal/v1/episodes/{id}/player/{idx}/resolve (empty body!)
+  const animeLuxeBatch = extractAnimeLuxeResolveRequests(html, pageUrl);
+  if (animeLuxeBatch && animeLuxeBatch.items.length > 0 && out.length === 0) {
+    const CONCURRENCY = 3;
+    for (let i = 0; i < animeLuxeBatch.items.length; i += CONCURRENCY) {
+      const chunk = animeLuxeBatch.items.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (item) => {
+          try {
+            const epHost = new URL(item.endpoint).hostname;
+            if (isBlockedHostEnhanced(epHost)) return;
+          } catch {
+            return;
+          }
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 7000);
+          try {
+            const res = await fetch(item.endpoint, {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                ...FETCH_HEADERS,
+                Accept: 'application/json',
+                Referer: pageUrl,
+                Origin: sourceOrigin,
+              },
+            });
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+              streams?: Array<{ url?: string; label?: string }>;
+              fallback?: { url?: string };
+              url?: string;
+              provider?: string;
+            };
+            const url = json?.streams?.[0]?.url || json?.fallback?.url || json?.url || '';
+            if (url) {
+              const label = json?.provider || item.name;
+              pushDynamic(url, label, item.quality);
+            }
+          } catch {
+            // skip failed resolve endpoint
+          } finally {
+            clearTimeout(timer);
+          }
+        })
+      );
+    }
+  }
+
+  return out;
 }
 
 export function extractSeasonsAndEpisodesWithAdapter(
@@ -2449,7 +2728,27 @@ export async function executeAdapterScrape(params: {
     }
   }
 
-  // 3. Resolve dynamic AJAX embeds if servers still empty and ajaxIds exist
+  // 3. Resolve dynamic site-specific APIs (TopCinema Ajaxat / AnimeLuxe mirai-signal) & generic AJAX embeds
+  if (rawRootServers.length === 0) {
+    const dynRoot = await resolveDynamicAdapterSiteServers(html, effectiveUrl, adapter, media.quality);
+    for (const s of dynRoot) {
+      if (!rawRootServers.some((x) => x.url === s.url)) {
+        rawRootServers.push(s);
+      }
+    }
+    if (rawRootServers.length === 0 && fetchedWatchHtmls.length > 0) {
+      for (const wHtml of fetchedWatchHtmls) {
+        const dynSub = await resolveDynamicAdapterSiteServers(wHtml.html, wHtml.url, adapter, media.quality);
+        for (const s of dynSub) {
+          if (!rawRootServers.some((x) => x.url === s.url)) {
+            rawRootServers.push(s);
+          }
+        }
+        if (rawRootServers.length > 0) break;
+      }
+    }
+  }
+
   if (rawRootServers.length === 0 && ajaxIds.length > 0 && ajaxEmbedResolverFn) {
     const origins = Array.from(new Set([...baseline.hints.candidateOrigins, sourceOrigin].filter(Boolean)));
     const resolvedAjax = await ajaxEmbedResolverFn(ajaxIds, origins, effectiveUrl, media.quality);
@@ -2700,6 +2999,8 @@ export async function executeAdapterScrape(params: {
             const epAjaxIds = [...epSrvExtract.ajaxIds];
             let matchedWatchSubUrl = '';
 
+            let subWatchHtml = '';
+            let subWatchFinalUrl = '';
             // 1-hop follow for intermediate watch pages like watch.php?vid=ID -> play.php?vid=ID
             if (adapter.navigationRules.followWatchSubpage) {
               const epWatchUrl = findBestWatchSubpageUrl($ep, originalEpUrl, adapter);
@@ -2715,6 +3016,8 @@ export async function executeAdapterScrape(params: {
                   fetchedUrls.push(epWatchUrl);
                   const subRes = await fetchCachedUrl(epWatchUrl, originalEpUrl);
                   if (subRes.ok && subRes.text.length > 100) {
+                    subWatchHtml = subRes.text;
+                    subWatchFinalUrl = subRes.finalUrl || epWatchUrl;
                     const $sub = cheerio.load(subRes.text);
                     const subSrv = extractServersWithAdapter($sub, epWatchUrl, adapter, media.quality);
                     if (subSrv.servers.length > 0) {
@@ -2738,6 +3041,25 @@ export async function executeAdapterScrape(params: {
                     }
                   }
                 }
+              }
+            }
+
+            if (epRawServers.length === 0) {
+              const dynEp = await resolveDynamicAdapterSiteServers(
+                epRes.text,
+                epRes.finalUrl || originalEpUrl,
+                adapter,
+                media.quality
+              );
+              epRawServers.push(...dynEp);
+              if (epRawServers.length === 0 && subWatchHtml) {
+                const dynEpSub = await resolveDynamicAdapterSiteServers(
+                  subWatchHtml,
+                  subWatchFinalUrl || matchedWatchSubUrl || originalEpUrl,
+                  adapter,
+                  media.quality
+                );
+                epRawServers.push(...dynEpSub);
               }
             }
 

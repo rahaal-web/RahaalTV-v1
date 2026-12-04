@@ -16,6 +16,12 @@ import {
   hasStrongMovieSignals,
   sanitizeCategoriesForKind,
 } from '../src/lib/catalogClassifier.ts';
+import { resolveStaticMirrorUrl } from '../src/lib/builtinSiteAdapters.ts';
+import {
+  extractArbsdGatewayTarget,
+  isCloudflareChallengePage,
+  isParkedOrSeizedPage,
+} from '../src/lib/siteWatchExtractors.ts';
 import type { ScraperAdapter } from '../src/types/scraperAdapter.ts';
 import type { BaselineParseFn, BaselineScrapedMedia } from './scraperAdapterEngine.ts';
 import type {
@@ -189,10 +195,18 @@ async function safeFetchRemote(
   rawUrl: string,
   deps: Pick<ImporterEngineDeps, 'isBlockedHost' | 'isBlockedHostEnhanced'>,
   timeoutMs = 12000,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  allowMirrorFallback = true
 ): Promise<{ ok: boolean; status: number; text: string; contentType: string; finalUrl: string; headers: Headers }> {
+  const tryMirror = async (fromUrl: string) => {
+    if (!allowMirrorFallback) return null;
+    const mirrorUrl = resolveStaticMirrorUrl(fromUrl);
+    if (!mirrorUrl || mirrorUrl === fromUrl) return null;
+    return safeFetchRemote(mirrorUrl, deps, timeoutMs, extraHeaders, false);
+  };
+
   let currentUrl = rawUrl;
-  for (let hop = 0; hop < 4; hop++) {
+  for (let hop = 0; hop < 6; hop++) {
     const check = await validateSafeExternalUrl(currentUrl, deps);
     if (!check.ok) {
       return {
@@ -207,14 +221,16 @@ async function safeFetchRemote(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const reqHeaders: Record<string, string> = {
+        ...DEFAULT_IMPORTER_HEADERS,
+        Referer: `${check.url.origin}/`,
+        ...(extraHeaders || {}),
+      };
       const response = await fetch(check.url.toString(), {
         method: 'GET',
         redirect: 'manual',
         signal: controller.signal,
-        headers: {
-          ...DEFAULT_IMPORTER_HEADERS,
-          ...(extraHeaders || {}),
-        },
+        headers: reqHeaders,
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const loc = response.headers.get('location');
@@ -233,14 +249,39 @@ async function safeFetchRemote(
       }
       const contentType = response.headers.get('content-type') || '';
       const text = await response.text();
+      const finalUrl = response.url || currentUrl;
+
+      const stubCheck = isParkedOrSeizedPage(text, finalUrl);
+      if (stubCheck.isStub && stubCheck.reason === 'parked') {
+        const mirrored = await tryMirror(currentUrl);
+        if (mirrored && mirrored.ok) return mirrored;
+      }
+
+      if (response.ok && !stubCheck.isStub) {
+        const gatewayNext = extractArbsdGatewayTarget(text, finalUrl);
+        if (gatewayNext && gatewayNext !== currentUrl) {
+          currentUrl = gatewayNext;
+          continue;
+        }
+      }
+
+      if (!response.ok || isCloudflareChallengePage(response.status, text)) {
+        const mirrored = await tryMirror(currentUrl);
+        if (mirrored && mirrored.ok) return mirrored;
+      }
+
       return {
-        ok: response.ok,
+        ok: response.ok && !isCloudflareChallengePage(response.status, text) && stubCheck.reason !== 'seized',
         status: response.status,
         text,
         contentType,
-        finalUrl: response.url || currentUrl,
+        finalUrl,
         headers: response.headers,
       };
+    } catch (err) {
+      const mirrored = await tryMirror(currentUrl);
+      if (mirrored && mirrored.ok) return mirrored;
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -671,16 +712,17 @@ export async function extractSingleMovieAdvanced(
             adapter,
             baselineParseFn: deps.parseHtmlToMediaWithHints,
             ajaxEmbedResolverFn: deps.ajaxEmbedResolverFn,
-            deepEpisodeCrawl: true,
+            deepEpisodeCrawl: !params.skipEpisodeCrawl,
           });
           if (adpRes.ok) {
+            const finalUrl = adpRes.media.sourceUrl || effectiveUrl;
             const finalMedia = enrichExternal
               ? await deps.enrichScrapedMediaFromAdapter(adpRes.media)
               : adpRes.media;
-            const pageProbe = await safeFetchRemote(effectiveUrl, deps, 9000).catch(() => null);
+            const pageProbe = await safeFetchRemote(finalUrl, deps, 9000).catch(() => null);
             const builtAdapterMovie = buildAdvancedMovieRecord(
               finalMedia,
-              effectiveUrl,
+              finalUrl,
               pageProbe?.text || ''
             );
             if (hasExtractedWatchServers(builtAdapterMovie)) {
@@ -697,8 +739,39 @@ export async function extractSingleMovieAdvanced(
       }
     }
 
-    const fetched = await safeFetchRemote(effectiveUrl, deps, 12000);
+    let fetched: Awaited<ReturnType<typeof safeFetchRemote>>;
+    try {
+      fetched = await safeFetchRemote(effectiveUrl, deps, 12000);
+    } catch (err) {
+      return {
+        ok: false,
+        status: 502,
+        error: `تعذر الاتصال بالموقع المصدر (${err instanceof Error ? err.message : 'خطأ شبكة'}). يمكنك استخدام لصق كود HTML أو تجربة المرآة النشطة.`,
+      };
+    }
+    const stubInfo = isParkedOrSeizedPage(fetched.text, fetched.finalUrl || effectiveUrl);
+    if (stubInfo.isStub && stubInfo.reason === 'seized') {
+      return {
+        ok: false,
+        status: 451,
+        error: 'هذا النطاق مصادَر (ACE) ولا يعرض محتوى أو سيرفرات. استخدم مرآة فعالة أو الصق كود HTML.',
+      };
+    }
+    if (stubInfo.isStub && stubInfo.reason === 'parked') {
+      return {
+        ok: false,
+        status: 502,
+        error: 'النطاق متوقف (Parked Domain) ولا يحتوي على محتوى. استخدم المرآة النشطة أو لصق كود HTML.',
+      };
+    }
     if (!fetched.ok) {
+      if (isCloudflareChallengePage(fetched.status, fetched.text)) {
+        return {
+          ok: false,
+          status: 403,
+          error: `الموقع محمي بحماية Cloudflare (${fetched.status}). يرجى استخدام ميزة "لصق كود HTML" أو Cloudflare Worker لتخطي قيود المتصفح بشكل قانوني.`,
+        };
+      }
       return {
         ok: false,
         status: 502,
@@ -733,6 +806,14 @@ export async function extractSingleMovieAdvanced(
 
   const builtMovie = buildAdvancedMovieRecord(baseMedia, effectiveUrl, fetchedHtml);
   if (!hasExtractedWatchServers(builtMovie)) {
+    const stubAfter = isParkedOrSeizedPage(fetchedHtml, effectiveUrl);
+    if (stubAfter.isStub && stubAfter.reason === 'guide_only') {
+      return {
+        ok: false,
+        status: 422,
+        error: `النطاق الرسمي "${effectiveUrl}" يعرض دليل منصات وبيانات TMDB فقط بدون مشغلات فيديو أو سيرفرات مشاهدة مدمجة.`,
+      };
+    }
     return {
       ok: false,
       status: 422,
@@ -1559,8 +1640,9 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
   runtime.lastRunStartedAt = Date.now();
   try {
     const config = runtime.summary.config;
-    const parsedSource = new URL(config.sourceUrl);
-    const origin = parsedSource.origin;
+    let effectiveSourceUrl = config.sourceUrl;
+    let parsedSource = new URL(effectiveSourceUrl);
+    let origin = parsedSource.origin;
 
     // Phase 1: Discovery (only if not already finished)
     if (runtime.summary.discoveryPhase !== 'done') {
@@ -1568,6 +1650,28 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
       runtime.summary.discoveryPhase = 'scanning';
       appendJobLog(runtime, 'info', `بدء فحص واكتشاف الروابط في ${config.sourceUrl} (وضع: ${config.discoveryMode})`);
       flushSummaryToDisk(runtime);
+
+      // Probe source URL first so rotating mirrors / ArabSeed gateway update effectiveSourceUrl & origin
+      try {
+        const probeRes = await safeFetchRemote(effectiveSourceUrl, deps, 10000);
+        if (probeRes.finalUrl && probeRes.ok) {
+          effectiveSourceUrl = probeRes.finalUrl;
+          parsedSource = new URL(effectiveSourceUrl);
+          if (parsedSource.origin !== origin) {
+            appendJobLog(runtime, 'info', `تم تحويل النطاق تلقائياً إلى المرآة النشطة: ${parsedSource.origin}`);
+            origin = parsedSource.origin;
+          }
+        } else if (!probeRes.ok) {
+          const probeStub = isParkedOrSeizedPage(probeRes.text, probeRes.finalUrl || effectiveSourceUrl);
+          if (probeStub.isStub && probeStub.reason === 'seized') {
+            appendJobLog(runtime, 'error', 'النطاق مصادَر (ACE) ولا يحتوي على محتوى. استخدم مرآة فعالة أو لصق HTML.');
+          } else if (isCloudflareChallengePage(probeRes.status, probeRes.text)) {
+            appendJobLog(runtime, 'error', `النطاق محمي بحماية Cloudflare (${probeRes.status}) — استخدم لصق HTML أو Cloudflare Worker.`);
+          }
+        }
+      } catch {
+        // continue with discovery modes if probe errored transiently
+      }
 
       const mode: ImporterDiscoveryMode = config.discoveryMode;
       const hasSections = config.sectionUrls.length > 0;
@@ -1579,19 +1683,19 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
       } else if (mode === 'html') {
         await discoverUrlsFromHtmlPagination(
           runtime,
-          hasSections ? config.sectionUrls : [config.sourceUrl],
+          hasSections ? config.sectionUrls : [effectiveSourceUrl],
           deps
         );
       } else {
         // AUTO mode: prioritize explicit sections or specific category URLs via HTML + pagination first
-        const isSpecificCategory = !hasSections && isSpecificSectionOrCategoryUrl(config.sourceUrl);
+        const isSpecificCategory = !hasSections && isSpecificSectionOrCategoryUrl(effectiveSourceUrl);
         if (hasSections) {
           await discoverUrlsFromHtmlPagination(runtime, config.sectionUrls, deps);
           if (runtime.summary.stats.discovered < config.maxItems) {
             await discoverUrlsFromSitemaps(runtime, origin, deps);
           }
         } else if (isSpecificCategory) {
-          await discoverUrlsFromHtmlPagination(runtime, [config.sourceUrl], deps);
+          await discoverUrlsFromHtmlPagination(runtime, [effectiveSourceUrl], deps);
           if (runtime.summary.stats.discovered === 0) {
             await discoverUrlsFromSitemaps(runtime, origin, deps);
             if (runtime.summary.stats.discovered < Math.min(20, config.maxItems)) {
@@ -1604,7 +1708,7 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
             await discoverUrlsFromApis(runtime, origin, deps);
           }
           if (runtime.summary.stats.discovered < config.maxItems) {
-            await discoverUrlsFromHtmlPagination(runtime, [config.sourceUrl], deps);
+            await discoverUrlsFromHtmlPagination(runtime, [effectiveSourceUrl], deps);
           }
         }
       }

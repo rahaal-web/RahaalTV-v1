@@ -26,6 +26,8 @@ import { scrapeSingleWithAdapterInBrowser } from './clientAdapterEngine';
 import { extractCleanEnglishTitleCandidate } from './imageMatching';
 import { hasStrongMovieSignals, sanitizeCategoriesForKind } from './catalogClassifier';
 import { loadLocalScraperAdapters, matchAdapterForUrl } from './scraperAdapterUtils';
+import { resolveStaticMirrorUrl } from './builtinSiteAdapters';
+import { isCloudflareChallengePage, isParkedOrSeizedPage } from './siteWatchExtractors';
 
 const STORAGE_BROWSER_SOURCE_INDEX = 'rahaltv_adv_browser_source_index_v1';
 const STORAGE_BROWSER_JOBS = 'rahaltv_adv_browser_jobs_v1';
@@ -449,7 +451,18 @@ export async function extractSingleMovieBrowser(params: {
     }
 
     const res = await fetchViaBrowserOrCorsRelay(parsed.toString(), 12000);
+    const stubInfo = isParkedOrSeizedPage(res.text, res.finalUrl || parsed.toString());
+    if (stubInfo.isStub && stubInfo.reason === 'seized') {
+      throw new Error(
+        'هذا النطاق مصادَر (ACE) ولا يعرض محتوى أو سيرفرات. استخدم مرآة فعالة أو الصق كود HTML.'
+      );
+    }
     if (!res.ok || res.text.length < 80) {
+      if (isCloudflareChallengePage(res.status, res.text)) {
+        throw new Error(
+          `الموقع محمي بحماية Cloudflare (${res.status}). يرجى استخدام "لصق HTML بديل" أو ربط Cloudflare Worker.`
+        );
+      }
       throw new Error(
         `الموقع المصدر رفض الوصول من المتصفح/البروكسي (HTTP ${res.status || 502}). جرّب تفعيل وضع "لصق HTML بديل".`
       );
@@ -474,6 +487,12 @@ export async function extractSingleMovieBrowser(params: {
 
   const movie = buildAdvancedMovieRecordBrowser(baseMedia, effectiveUrl);
   if (!hasExtractedWatchServersBrowser(movie)) {
+    const stubAfter = isParkedOrSeizedPage(fetchedHtml, effectiveUrl);
+    if (stubAfter.isStub && stubAfter.reason === 'guide_only') {
+      throw new Error(
+        `النطاق "${effectiveUrl}" يعرض دليل منصات فقط بدون مشغلات فيديو أو سيرفرات مشاهدة مدمجة.`
+      );
+    }
     throw new Error(
       `تم حذف الفيلم "${movie.title}" من القائمة لعدم العثور على أي سيرفرات مشاهدة صالحة.`
     );
@@ -683,10 +702,28 @@ function enqueueBrowserUrl(
 
 async function discoverUrlsInBrowser(runtime: BrowserJobRuntime): Promise<void> {
   const { config } = runtime.summary;
-  const origin = new URL(config.sourceUrl).origin;
+  let effectiveSourceUrl = config.sourceUrl;
+  let origin = new URL(effectiveSourceUrl).origin;
   const maxItems = config.maxItems;
   const hasSectionUrls = config.sectionUrls.length > 0;
-  const startUrls = hasSectionUrls ? config.sectionUrls : [config.sourceUrl];
+
+  try {
+    const probe = await fetchViaBrowserOrCorsRelay(effectiveSourceUrl, 10000);
+    if (probe.ok && probe.finalUrl) {
+      effectiveSourceUrl = probe.finalUrl;
+      origin = new URL(effectiveSourceUrl).origin;
+    } else if (!probe.ok) {
+      const mirror = resolveStaticMirrorUrl(effectiveSourceUrl);
+      if (mirror) {
+        effectiveSourceUrl = mirror;
+        origin = new URL(effectiveSourceUrl).origin;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const startUrls = hasSectionUrls ? config.sectionUrls : [effectiveSourceUrl];
 
   const runHtmlCrawl = async (seeds: string[], maxPagesBudget: number) => {
     const visitedPages = new Set<string>();
@@ -808,7 +845,7 @@ async function discoverUrlsInBrowser(runtime: BrowserJobRuntime): Promise<void> 
   }
 
   const fromRootHtml = await runHtmlCrawl(
-    [config.sourceUrl],
+    [effectiveSourceUrl],
     Math.min(120, Math.max(6, Math.ceil(maxItems / 15)))
   );
   if (fromRootHtml > 0) {

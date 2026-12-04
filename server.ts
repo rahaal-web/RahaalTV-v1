@@ -35,6 +35,13 @@ import {
   testAdapterCandidate,
 } from './server/scraperAdapterEngine.ts';
 import { normalizeScraperAdapter } from './src/lib/scraperAdapterUtils.ts';
+import {
+  decodeFromCharCodeScripts,
+  extractAnimeLuxeResolveRequests,
+  extractLodynetPostDataServers,
+  extractTopCinemaAjaxServerRequests,
+  unwrapWrapperStreamUrl,
+} from './src/lib/siteWatchExtractors.ts';
 import type { AdapterContentTypeHint, ScraperAdapter } from './src/types/scraperAdapter.ts';
 import {
   deleteSecretRecord,
@@ -2900,8 +2907,9 @@ export function parseHtmlToMediaWithHints(
 
   const pushEmbedServer = (rawCandidate: string, preferredName?: string) => {
     const cleanedCandidate = String(rawCandidate || '').replace(/&amp;/gi, '&').trim();
-    const src = resolveUrl(sourceUrl, cleanedCandidate);
+    let src = resolveUrl(sourceUrl, cleanedCandidate);
     if (!src) return;
+    src = unwrapWrapperStreamUrl(src);
     if (/\.(jpg|jpeg|png|webp|gif|svg|ico)(\?|$)/i.test(src)) return;
 
     // Route YouTube embeds/links to trailerUrl instead of Watch Servers
@@ -2975,12 +2983,13 @@ export function parseHtmlToMediaWithHints(
 
   // Check clickable server buttons FIRST so real names, order, and qualities are preserved cleanly
   $(
-    '[data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-qu], [onclick], li[data-src], button[data-src], a[data-src], .WatchList li[href], .WatchList li a[href], .servers li a[href]'
+    '[data-embed-url], [data-embed], [data-iframe], [data-server], [data-video], [data-url], [data-watch], [data-link], [data-play], [data-href], [data-player], [data-frame], [data-file], [data-stream], [data-stream-url], [data-qu], [onclick], li[data-src], button[data-src], a[data-src], .WatchList li[href], .WatchList li a[href], .servers li a[href]'
   ).each((_, el) => {
     const tagName = el.tagName?.toLowerCase() || '';
     if (tagName === 'img') return;
     if ($(el).closest('header, nav, footer, .ads, .banner, .pm-ads-banner, .trailer, #trailer').length > 0) return;
     const rawAttrVal =
+      $(el).attr('data-stream-url') ||
       $(el).attr('data-embed-url') ||
       $(el).attr('data-embed') ||
       $(el).attr('data-iframe') ||
@@ -3017,7 +3026,19 @@ export function parseHtmlToMediaWithHints(
     const iframeMatch = candidateUrl.match(/src=["']([^"']+)["']/i);
     if (iframeMatch) candidateUrl = iframeMatch[1];
 
-    const btnText = extractCleanElementLabelServer($, $(el));
+    const customLabel = cleanText($(el).attr('data-server-label'));
+    const customQuality = cleanText($(el).attr('data-server-quality'));
+    const rawTextLabel = extractCleanElementLabelServer($, $(el));
+    const btnText =
+      [customLabel || rawTextLabel, customQuality && !(customLabel || rawTextLabel).includes(customQuality) ? customQuality : '']
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+
+    // Skip TopCinema .server--item[data-id][data-server] (handled by dedicated Ajaxat Single/Server.php resolver)
+    if ($(el).hasClass('server--item') && $(el).attr('data-id') && $(el).attr('data-server') !== undefined) {
+      return;
+    }
 
     // Pure numeric/short ID (e.g. FaselHD `data-embed="173411"`) -> resolve via /ajax/embed, never as a URL
     if (/^[0-9a-zA-Z_-]{1,24}$/.test(candidateUrl) && !/[./:?]/.test(candidateUrl)) {
@@ -3156,6 +3177,28 @@ export function parseHtmlToMediaWithHints(
     while ((propMatch = jsPropRegex.exec(unescaped)) !== null) {
       if (!IGNORED_EMBED_HOSTS_REGEX.test(propMatch[1])) {
         pushEmbedServer(propMatch[1]);
+      }
+    }
+
+    // Lodynet PostData.ServersWatch + PageData token extraction
+    for (const lodySrv of extractLodynetPostDataServers(scriptText)) {
+      pushEmbedServer(lodySrv.url, lodySrv.name);
+    }
+
+    // MyCima String.fromCharCode / _s([...]) decoded iframe & embed snippets
+    for (const decodedSnippet of decodeFromCharCodeScripts(scriptText)) {
+      const decodedIframeRe = /<(?:iframe|embed|source|video)[^>]+src=["'](https?:\/\/[^"'\s<>]+)["']/gi;
+      let dm: RegExpExecArray | null;
+      let matchedAnyIframe = false;
+      while ((dm = decodedIframeRe.exec(decodedSnippet)) !== null) {
+        matchedAnyIframe = true;
+        pushEmbedServer(dm[1]);
+      }
+      if (!matchedAnyIframe) {
+        const bareUrlMatch = decodedSnippet.match(/^https?:\/\/[^\s"'<>]+$/i);
+        if (bareUrlMatch?.[0] && !IGNORED_EMBED_HOSTS_REGEX.test(bareUrlMatch[0])) {
+          pushEmbedServer(bareUrlMatch[0]);
+        }
       }
     }
 
@@ -3825,10 +3868,19 @@ async function fetchRemoteText(
 ): Promise<{ ok: boolean; status: number; text: string; contentType: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let refererOrigin = '';
+  try {
+    refererOrigin = `${new URL(targetUrl).origin}/`;
+  } catch {
+    // ignore
+  }
   try {
     const response = await fetch(targetUrl, {
       signal: controller.signal,
-      headers: DEFAULT_FETCH_HEADERS,
+      headers: {
+        ...DEFAULT_FETCH_HEADERS,
+        ...(refererOrigin ? { Referer: refererOrigin } : {}),
+      },
     });
     const contentType = response.headers.get('content-type') || '';
     const text = await response.text();
@@ -3887,6 +3939,20 @@ function extractListingLinksAndPagination(html: string, pageUrl: string) {
 
   const cards = new Map<string, { url: string; title: string; poster: string }>();
   const cardSelectors = [
+    '.Small--Box a[href]',
+    '.ItemPinnedField a[href]',
+    '.sv-trend-item a[href]',
+    '.GridItem a[href]',
+    '.Thumb--GridItem a[href]',
+    '.movie__block a[href]',
+    '.BoxItem a[href]',
+    'ul.blocks-list li a[href]',
+    '.anime-card a[href]',
+    '.episode-card a[href]',
+    'li.movieItem a[href]',
+    '.content-box a[href]',
+    '.show-card a[href]',
+    '.signal-card a[href]',
     '.entry-box a[href]',
     '.cinema-poster-slide a[href]',
     '.cinema-card a[href]',
@@ -3912,7 +3978,9 @@ function extractListingLinksAndPagination(html: string, pageUrl: string) {
       const cleanHref = href.split('#')[0];
       if (cards.has(cleanHref)) return;
 
-      const parentCard = $(el).closest('.entry-box, .cinema-poster-slide, .cinema-card, .pm-li-video, .pm-video-thumb, article, .post, .movie, .card, .item, .block');
+      const parentCard = $(el).closest(
+        '.Small--Box, .ItemPinnedField, .sv-trend-item, .GridItem, .Thumb--GridItem, .movie__block, .BoxItem, .anime-card, .episode-card, .movieItem, .content-box, .show-card, .signal-card, .entry-box, .cinema-poster-slide, .cinema-card, .pm-li-video, .pm-video-thumb, article, .post, .movie, .card, .item, .block'
+      );
       let poster = '';
       let matchedAlt = '';
 
@@ -4384,12 +4452,150 @@ async function resolveWpAjaxPosts(
   return out;
 }
 
+async function resolveDynamicSiteServersServer(
+  html: string,
+  pageUrl: string,
+  sourceOrigin: string,
+  quality: string
+): Promise<ScrapedMediaItem['servers']> {
+  const out: ScrapedMediaItem['servers'] = [];
+  const seenUrls = new Set<string>();
+
+  // 1. TopCinema Ajaxat/Single/Server.php multi-server resolution
+  const topBatch = extractTopCinemaAjaxServerRequests(html, pageUrl);
+  if (topBatch) {
+    try {
+      const epUrlObj = new URL(topBatch.endpoint);
+      if (!isBlockedHost(epUrlObj.hostname) && ['http:', 'https:'].includes(epUrlObj.protocol)) {
+        await Promise.all(
+          topBatch.items.slice(0, 14).map(async (item) => {
+            try {
+              const body = new URLSearchParams({ id: item.id, i: item.serverIndex }).toString();
+              const res = await fetch(topBatch.endpoint, {
+                method: 'POST',
+                headers: {
+                  ...DEFAULT_FETCH_HEADERS,
+                  'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                  'X-Requested-With': 'XMLHttpRequest',
+                  Referer: pageUrl || `${epUrlObj.origin}/`,
+                  Origin: epUrlObj.origin,
+                },
+                body,
+                signal: AbortSignal.timeout(7000),
+              });
+              if (!res.ok) return;
+              const txt = await res.text();
+              const parsed = parseHtmlToMediaWithHints(txt, pageUrl);
+              for (const srv of parsed.media.servers) {
+                if (!srv.url || seenUrls.has(srv.url) || isLikelyNonVideoWebsiteUrl(srv.url, sourceOrigin)) continue;
+                seenUrls.add(srv.url);
+                out.push({
+                  ...srv,
+                  id: `srv-top-${out.length + 1}`,
+                  name: cleanBaselineServerName(item.name, srv.url, out.length),
+                  quality: srv.quality || quality,
+                });
+              }
+            } catch {
+              // ignore single server timeout
+            }
+          })
+        );
+      }
+    } catch {
+      // ignore invalid endpoint
+    }
+  }
+
+  // 2. AnimeLuxe WordPress mirai-signal/v1/.../resolve endpoint
+  const animeLuxeBatch = extractAnimeLuxeResolveRequests(html, pageUrl);
+  if (animeLuxeBatch) {
+    await Promise.all(
+      animeLuxeBatch.items.slice(0, 14).map(async (item) => {
+        try {
+          const epUrlObj = new URL(item.endpoint);
+          if (isBlockedHost(epUrlObj.hostname) || !['http:', 'https:'].includes(epUrlObj.protocol)) return;
+          const res = await fetch(item.endpoint, {
+            method: 'POST',
+            headers: {
+              ...DEFAULT_FETCH_HEADERS,
+              Accept: 'application/json',
+              Referer: pageUrl || `${epUrlObj.origin}/`,
+              Origin: epUrlObj.origin,
+            },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as {
+            fallback?: { url?: string };
+            streams?: Array<{ url?: string; quality?: string }>;
+            embedUrl?: string;
+            url?: string;
+          } | null;
+          if (!data) return;
+
+          const candidateUrls: Array<{ url: string; q?: string }> = [];
+          if (Array.isArray(data.streams)) {
+            for (const st of data.streams) {
+              if (st?.url) candidateUrls.push({ url: st.url, q: st.quality });
+            }
+          }
+          if (data.fallback?.url) candidateUrls.push({ url: data.fallback.url });
+          if (data.embedUrl) candidateUrls.push({ url: data.embedUrl });
+          if (data.url) candidateUrls.push({ url: data.url });
+
+          for (const cand of candidateUrls) {
+            const resolved = unwrapWrapperStreamUrl(resolveUrl(pageUrl, cand.url));
+            if (!resolved || seenUrls.has(resolved) || isLikelyNonVideoWebsiteUrl(resolved, sourceOrigin)) continue;
+            seenUrls.add(resolved);
+            const isDirectStream = /\.(mp4|m3u8|webm|ogg)(\?|$)/i.test(resolved);
+            const srvQuality = cand.q || item.quality || quality || '1080p';
+            out.push({
+              id: `srv-aluxe-${out.length + 1}`,
+              name: cleanBaselineServerName(item.name, resolved, out.length),
+              mode: isDirectStream ? 'url' : 'embed',
+              url: resolved,
+              embedCode: isDirectStream ? '' : `<iframe src="${resolved}" frameborder="0" allowfullscreen></iframe>`,
+              quality: srvQuality,
+              speed: 'سريع',
+              tag: isDirectStream ? 'MP4' : srvQuality,
+            });
+          }
+        } catch {
+          // ignore
+        }
+      })
+    );
+  }
+
+  return out;
+}
+
 export async function scrapeFullItemWithSubpages(
   mainUrl: string,
   mainHtml: string,
   options?: { skipEpisodeCrawl?: boolean; skipExternalEnrichment?: boolean }
 ): Promise<ScrapedMediaItem> {
   const { media, hints } = parseHtmlToMediaWithHints(mainHtml, mainUrl);
+
+  if (!mainOrigin) {
+    try {
+      if (mainUrl) mainOrigin = new URL(mainUrl).origin;
+    } catch {
+      // ignore
+    }
+  }
+
+  const rootDynamicServers = await resolveDynamicSiteServersServer(mainHtml, mainUrl, mainOrigin, media.quality);
+  if (rootDynamicServers.length > 0) {
+    const seenRoot = new Set(media.servers.map((s) => s.url));
+    for (const srv of rootDynamicServers) {
+      if (!seenRoot.has(srv.url)) {
+        media.servers.push(srv);
+        seenRoot.add(srv.url);
+      }
+    }
+  }
 
   let downloadUrl = hints.downloadSubpageUrl;
   const collectedAjaxIds = [...hints.ajaxEmbedIds];
@@ -4422,13 +4628,15 @@ export async function scrapeFullItemWithSubpages(
       if (!watchRes.ok || watchRes.text.length < 40) continue;
 
       const watchParsed = parseHtmlToMediaWithHints(watchRes.text, current.url);
+      const watchDynamic = await resolveDynamicSiteServersServer(watchRes.text, current.url, mainOrigin, media.quality);
       if (!media.trailerUrl && watchParsed.media.trailerUrl) {
         media.trailerUrl = watchParsed.media.trailerUrl;
       }
-      if (watchParsed.media.servers.length > 0) {
+      const watchCombined = [...watchDynamic, ...watchParsed.media.servers];
+      if (watchCombined.length > 0) {
         const merged = [...media.servers];
         const seen = new Set(merged.map((s) => s.url));
-        for (const srv of watchParsed.media.servers) {
+        for (const srv of watchCombined) {
           if (!seen.has(srv.url)) {
             merged.push(srv);
             seen.add(srv.url);
@@ -5161,6 +5369,22 @@ function extractListingWithOptionalAdapter(
   } catch {
     return generic;
   }
+}
+
+export function buildServerImporterDeps(): ImporterEngineDeps {
+  return {
+    parseHtmlToMediaWithHints,
+    scrapeFullItemWithSubpages,
+    extractListingWithOptionalAdapter,
+    resolveActiveAdapterForUrl,
+    executeAdapterScrape,
+    enrichScrapedMediaFromAdapter,
+    ajaxEmbedResolverFn: resolveAjaxEmbedsFromOrigins,
+    isBlockedHost,
+    isBlockedHostEnhanced,
+    isLikelyContentUrl,
+    upgradeKnownImageUrlServer,
+  };
 }
 
 async function startServer() {
@@ -7042,19 +7266,7 @@ async function startServer() {
   // ADVANCED CONTENT IMPORTER PRO — Standalone API Routes
   // =========================================================================
   bootstrapPersistedJobsFromDisk();
-  const advancedImporterDeps: ImporterEngineDeps = {
-    parseHtmlToMediaWithHints,
-    scrapeFullItemWithSubpages,
-    extractListingWithOptionalAdapter,
-    resolveActiveAdapterForUrl,
-    executeAdapterScrape,
-    enrichScrapedMediaFromAdapter,
-    ajaxEmbedResolverFn: resolveAjaxEmbedsFromOrigins,
-    isBlockedHost,
-    isBlockedHostEnhanced,
-    isLikelyContentUrl,
-    upgradeKnownImageUrlServer,
-  };
+  const advancedImporterDeps: ImporterEngineDeps = buildServerImporterDeps();
 
   app.post('/api/advanced-importer/single', verifyStaffAdminMiddleware, async (req, res) => {
     try {

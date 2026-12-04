@@ -10,6 +10,11 @@ import type {
   ScraperAdapterSiteSettings,
   ScraperAdapterTestSummary,
 } from '../types/scraperAdapter.ts';
+import {
+  BUILTIN_SITE_ADAPTERS,
+  matchBrandFallbackAdapter,
+  mergeWithBuiltinAdapters,
+} from './builtinSiteAdapters.ts';
 
 export function normalizeAdapterDomain(rawUrlOrDomain: string): string {
   const input = String(rawUrlOrDomain || '').trim();
@@ -64,6 +69,7 @@ export const DEFAULT_SERVER_URL_ATTRIBUTES = [
   'data-frame',
   'data-file',
   'data-stream',
+  'data-stream-url',
   'data-qu',
   'data-src',
   'value',
@@ -353,7 +359,8 @@ export function matchAdapterForUrl(
       best = adapter;
     }
   }
-  return best;
+  if (best) return best;
+  return matchBrandFallbackAdapter(targetUrl, candidates);
 }
 
 export function exportAdaptersBundleJson(adapters: ScraperAdapter[]): string {
@@ -422,13 +429,14 @@ export const STORAGE_ADAPTERS_KEY = 'rahaltv_scraper_adapters_v1';
 
 export function loadLocalScraperAdapters(): ScraperAdapter[] {
   try {
-    if (typeof localStorage === 'undefined') return [];
+    if (typeof localStorage === 'undefined') return [...BUILTIN_SITE_ADAPTERS];
     const raw = localStorage.getItem(STORAGE_ADAPTERS_KEY);
-    if (!raw) return [];
+    if (!raw) return [...BUILTIN_SITE_ADAPTERS];
     const arr = JSON.parse(raw) as unknown;
-    if (!Array.isArray(arr)) return [];
-    return arr.map((item) => normalizeScraperAdapter(item as Partial<ScraperAdapter>));
+    if (!Array.isArray(arr)) return [...BUILTIN_SITE_ADAPTERS];
+    const custom = arr.map((item) => normalizeScraperAdapter(item as Partial<ScraperAdapter>));
+    return mergeWithBuiltinAdapters(custom);
   } catch {
-    return [];
+    return [...BUILTIN_SITE_ADAPTERS];
   }
 }
