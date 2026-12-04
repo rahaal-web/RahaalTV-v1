@@ -126,12 +126,12 @@ const SAMPLE_SETTINGS: SiteSettings = {
 };
 
 describe('RahaL TV Admin Navigation & RBAC', () => {
-  it('defines exactly 9 navigation groups and 33 unique admin tabs', () => {
+  it('defines exactly 9 navigation groups and 34 unique admin tabs', () => {
     assert.equal(ADMIN_NAV_GROUPS.length, 9);
     const items = getAllAdminNavItems();
-    assert.equal(items.length, 33);
+    assert.equal(items.length, 34);
     const uniqueIds = new Set(items.map((item) => item.id));
-    assert.equal(uniqueIds.size, 33);
+    assert.equal(uniqueIds.size, 34);
     assert.ok(ADMIN_NAV_GROUPS.every((g) => Boolean(g.accentColor) && Boolean(g.iconName)));
     assert.ok(items.every((i) => Boolean(i.iconName)));
   });
@@ -411,7 +411,7 @@ describe('Admin Eye Comfort Appearance & Sidebar Pinning/Reordering', () => {
     assert.equal(cssVars['--rtv-admin-brightness'], '94%');
   });
 
-  it('pins/unpins tabs, reorders pinned tabs, and reconciles all 33 canonical tabs', () => {
+  it('pins/unpins tabs, reorders pinned tabs, and reconciles all 34 canonical tabs', () => {
     let layout = buildDefaultAdminNavLayout();
     layout = togglePinnedTabInLayout(layout, 'website_branding');
     layout = togglePinnedTabInLayout(layout, 'slider_customization');
@@ -426,7 +426,7 @@ describe('Admin Eye Comfort Appearance & Sidebar Pinning/Reordering', () => {
       pinnedTabs: ['slider_customization'],
     });
     const reconciledTabs = reconciled.groups.flatMap((g) => g.items.map((i) => i.id));
-    assert.equal(reconciledTabs.length, 33);
+    assert.equal(reconciledTabs.length, 34);
     assert.deepEqual(reconciled.pinnedTabs, ['slider_customization']);
   });
 });

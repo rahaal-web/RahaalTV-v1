@@ -20,6 +20,10 @@ import {
   isLowTrustScrapedPosterUrl,
   parseSrcsetBestUrl,
 } from './imageMatching';
+import {
+  hasStrongMovieSignals,
+  sanitizeCategoriesForKind,
+} from './catalogClassifier';
 
 export function upgradeKnownImageUrlScraper(rawUrl: string | undefined | null): string {
   const clean = String(rawUrl || '').trim();
@@ -1224,54 +1228,39 @@ export function parseHtmlToMediaWithHintsBrowser(
   if (!hasExplicitImdbRating) imdb = 7.8;
 
   let kind: MediaKind = 'movie';
+  const strongMoviePage = hasStrongMovieSignals({
+    title: rawTitle,
+    englishTitle,
+    url: sourceUrl,
+    jsonLdType,
+    categories,
+  });
+  const titleOnlySeriesCue =
+    /(?:^|\s)(?:مسلسل|الموسم|موسم\s*\d+|الحلقة\s*\d+|حلقات)(?:\s|$)|\b(?:S\d{1,2}E\d{1,2}|Season\s*\d+)\b/i.test(
+      `${rawTitle} ${h1Title}`
+    );
+
   if (/مصارعة|wwe|wrestlemania|raw|smackdown/i.test(rawTitle + ' ' + categories.join(' '))) {
     kind = 'wrestling';
   } else if (
     jsonLdType === 'TVSeries' ||
-    /مسلسل|الموسم|الحلقة|حلقات/.test(rawTitle + ' ' + categories.join(' '))
+    titleOnlySeriesCue ||
+    (!strongMoviePage && /مسلسل|الموسم|الحلقة|حلقات/.test(rawTitle + ' ' + categories.join(' ')))
   ) {
     kind = 'series';
-  } else if (/مسرحية|برنامج/.test(rawTitle + ' ' + categories.join(' '))) {
+  } else if (!strongMoviePage && /مسرحية|برنامج/.test(rawTitle + ' ' + categories.join(' '))) {
     kind = 'tv';
   }
 
-  if (categories.length === 0) {
-    categories.push(
-      kind === 'series'
-        ? 'مسلسلات'
-        : kind === 'wrestling'
-          ? 'مصارعة حرة'
-          : kind === 'tv'
-            ? 'عروض تلفزيونية'
-            : 'افلام'
-    );
-  }
-  const combinedHints = `${rawTitle} ${sourceUrl} ${categories.join(' ')} ${genres.join(' ')} ${country} ${language}`;
-  if (kind === 'movie') {
-    if (!categories.some((c) => /افلام|أفلام/.test(c))) categories.unshift('افلام');
-    if (/كرتون|انمي|انيميشن|animation|anime/i.test(combinedHints)) {
-      if (!categories.includes('افلام كرتون')) categories.push('افلام كرتون');
-    } else if (/عربي|مصري|سعودي|خليجي/i.test(combinedHints)) {
-      if (!categories.includes('افلام عربية')) categories.push('افلام عربية');
-    } else if (/هند|بوليوود|hindi/i.test(combinedHints)) {
-      if (!categories.includes('افلام هندية')) categories.push('افلام هندية');
-    } else if (/ترك|turk/i.test(combinedHints)) {
-      if (!categories.includes('افلام تركية')) categories.push('افلام تركية');
-    } else if (!categories.some((c) => /اجنبي|أجنبي/.test(c))) {
-      categories.push('افلام اجنبية');
-    }
-  } else if (kind === 'series') {
-    if (!categories.some((c) => /مسلسلات/.test(c))) categories.unshift('مسلسلات');
-    if (/رمضان/.test(combinedHints) && !categories.includes('رمضان 2026')) {
-      categories.push('رمضان 2026');
-    } else if (/عربي|مصري|سعودي|خليجي/i.test(combinedHints)) {
-      if (!categories.includes('مسلسلات عربية')) categories.push('مسلسلات عربية');
-    } else if (/ترك|turk/i.test(combinedHints)) {
-      if (!categories.includes('مسلسلات تركية')) categories.push('مسلسلات تركية');
-    } else if (!categories.some((c) => /اجنبي|أجنبي/.test(c))) {
-      categories.push('مسلسلات اجنبية');
-    }
-  }
+  const normalizedCategories = sanitizeCategoriesForKind(categories, kind, {
+    title: rawTitle,
+    englishTitle,
+    country,
+    language,
+    genres,
+  });
+  categories.length = 0;
+  categories.push(...normalizedCategories);
   if (genres.length === 0) {
     genres.push('دراما', 'إثارة');
   }
@@ -2041,9 +2030,15 @@ export function parseHtmlToMediaWithHintsBrowser(
     });
   }
 
-  if (!foundMultiSeasonPanels) {
+  if (!foundMultiSeasonPanels && !(kind === 'movie' && strongMoviePage)) {
     doc.querySelectorAll('a[href]').forEach((el) => {
-      if (el.closest('header nav, .navbar, footer, .ads, .banner, .pm-ads-banner')) return;
+      if (
+        el.closest(
+          'header, nav, .navbar, footer, aside, .sidebar, #sidebar, .widget, .related, .related-posts, .similar, .recommended, .comments, #comments, .carousel, .owl-carousel, .swiper, .ads, .banner, .pm-ads-banner, [class*="related"], [class*="similar"], [class*="sidebar"], [class*="widget"]'
+        )
+      ) {
+        return;
+      }
       const rawHref = resolveUrl(sourceUrl, el.getAttribute('href'));
       if (!rawHref) return;
       const text = cleanText(el.textContent);
@@ -3429,8 +3424,23 @@ export async function scrapeFullItemInBrowser(
       s.episodes.map((ep) => ({ seasonNumber: s.seasonNumber, ep }))
     );
 
-    if (allTargets.length > 0) {
-      if (media.kind !== 'wrestling') media.kind = 'series';
+    const isStrongMovie = hasStrongMovieSignals({
+      title: media.title,
+      englishTitle: media.englishTitle,
+      url: mainUrl,
+      categories: media.categories,
+    });
+    if (allTargets.length > 0 && isStrongMovie && allTargets.length <= 1) {
+      media.seasons = [];
+      media.kind = 'movie';
+      media.categories = sanitizeCategoriesForKind(media.categories, 'movie', media);
+    } else if (allTargets.length > 0) {
+      if (media.kind !== 'wrestling' && !isStrongMovie) {
+        media.kind = 'series';
+        media.categories = sanitizeCategoriesForKind(media.categories, 'series', media);
+      } else if (media.kind === 'series') {
+        media.categories = sanitizeCategoriesForKind(media.categories, 'series', media);
+      }
 
       const matchingMainCount = allTargets.filter(
         ({ ep }) => canonicalizeCompareUrlBrowser(ep.sourceUrl || ep.watchUrl || '') === canonicalMain

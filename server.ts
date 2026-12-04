@@ -20,6 +20,10 @@ import {
   scoreExternalTitleMatch,
 } from './src/lib/imageMatching.ts';
 import {
+  hasStrongMovieSignals,
+  sanitizeCategoriesForKind,
+} from './src/lib/catalogClassifier.ts';
+import {
   analyzeSiteStructure,
   type BaselineScrapedMedia,
   executeAdapterScrape,
@@ -2808,54 +2812,39 @@ export function parseHtmlToMediaWithHints(
 
   // Kind inference
   let kind: 'movie' | 'series' | 'tv' | 'wrestling' = 'movie';
+  const strongMoviePage = hasStrongMovieSignals({
+    title: rawTitle,
+    englishTitle,
+    url: sourceUrl,
+    jsonLdType,
+    categories,
+  });
+  const titleOnlySeriesCue =
+    /(?:^|\s)(?:مسلسل|الموسم|موسم\s*\d+|الحلقة\s*\d+|حلقات)(?:\s|$)|\b(?:S\d{1,2}E\d{1,2}|Season\s*\d+)\b/i.test(
+      `${rawTitle} ${h1Title}`
+    );
+
   if (/مصارعة|wwe|wrestlemania|raw|smackdown/i.test(rawTitle + ' ' + categories.join(' '))) {
     kind = 'wrestling';
   } else if (
     jsonLdType === 'TVSeries' ||
-    /مسلسل|الموسم|الحلقة|حلقات/.test(rawTitle + ' ' + categories.join(' '))
+    titleOnlySeriesCue ||
+    (!strongMoviePage && /مسلسل|الموسم|الحلقة|حلقات/.test(rawTitle + ' ' + categories.join(' ')))
   ) {
     kind = 'series';
-  } else if (/مسرحية|برنامج/.test(rawTitle + ' ' + categories.join(' '))) {
+  } else if (!strongMoviePage && /مسرحية|برنامج/.test(rawTitle + ' ' + categories.join(' '))) {
     kind = 'tv';
   }
 
-  if (categories.length === 0) {
-    categories.push(
-      kind === 'series'
-        ? 'مسلسلات'
-        : kind === 'wrestling'
-          ? 'مصارعة حرة'
-          : kind === 'tv'
-            ? 'عروض تلفزيونية'
-            : 'افلام'
-    );
-  }
-  const combinedHints = `${rawTitle} ${sourceUrl} ${categories.join(' ')} ${genres.join(' ')} ${country} ${language}`;
-  if (kind === 'movie') {
-    if (!categories.some((c) => /افلام|أفلام/.test(c))) categories.unshift('افلام');
-    if (/كرتون|انمي|انيميشن|animation|anime/i.test(combinedHints)) {
-      if (!categories.includes('افلام كرتون')) categories.push('افلام كرتون');
-    } else if (/عربي|مصري|سعودي|خليجي/i.test(combinedHints)) {
-      if (!categories.includes('افلام عربية')) categories.push('افلام عربية');
-    } else if (/هند|بوليوود|hindi/i.test(combinedHints)) {
-      if (!categories.includes('افلام هندية')) categories.push('افلام هندية');
-    } else if (/ترك|turk/i.test(combinedHints)) {
-      if (!categories.includes('افلام تركية')) categories.push('افلام تركية');
-    } else if (!categories.some((c) => /اجنبي|أجنبي/.test(c))) {
-      categories.push('افلام اجنبية');
-    }
-  } else if (kind === 'series') {
-    if (!categories.some((c) => /مسلسلات/.test(c))) categories.unshift('مسلسلات');
-    if (/رمضان/.test(combinedHints) && !categories.includes('رمضان 2026')) {
-      categories.push('رمضان 2026');
-    } else if (/عربي|مصري|سعودي|خليجي/i.test(combinedHints)) {
-      if (!categories.includes('مسلسلات عربية')) categories.push('مسلسلات عربية');
-    } else if (/ترك|turk/i.test(combinedHints)) {
-      if (!categories.includes('مسلسلات تركية')) categories.push('مسلسلات تركية');
-    } else if (!categories.some((c) => /اجنبي|أجنبي/.test(c))) {
-      categories.push('مسلسلات اجنبية');
-    }
-  }
+  const normalizedCategories = sanitizeCategoriesForKind(categories, kind, {
+    title: rawTitle,
+    englishTitle,
+    country,
+    language,
+    genres,
+  });
+  categories.length = 0;
+  categories.push(...normalizedCategories);
   if (genres.length === 0) {
     genres.push('دراما', 'إثارة');
   }
@@ -3662,10 +3651,16 @@ export function parseHtmlToMediaWithHints(
     });
   }
 
-  // 8c. General fallback for single-season / non-panel episode lists
-  if (!foundMultiSeasonPanels) {
+  // 8c. General fallback for single-season / non-panel episode lists (skip for explicit movie pages and exclude sidebar/related widgets)
+  if (!foundMultiSeasonPanels && !(kind === 'movie' && strongMoviePage)) {
     $('a[href]').each((_, el) => {
-      if ($(el).closest('header nav, .navbar, footer, .ads, .banner, .pm-ads-banner').length > 0) return;
+      if (
+        $(el).closest(
+          'header, nav, .navbar, footer, aside, .sidebar, #sidebar, .widget, .related, .related-posts, .similar, .recommended, .comments, #comments, .carousel, .owl-carousel, .swiper, .ads, .banner, .pm-ads-banner, [class*="related"], [class*="similar"], [class*="sidebar"], [class*="widget"]'
+        ).length > 0
+      ) {
+        return;
+      }
       const rawHref = resolveUrl(sourceUrl, $(el).attr('href'));
       if (!rawHref) return;
       const text = cleanText($(el).text());
@@ -4721,8 +4716,24 @@ export async function scrapeFullItemWithSubpages(
       s.episodes.map((ep) => ({ seasonNumber: s.seasonNumber, ep }))
     );
 
-    if (allTargets.length > 0) {
-      if (media.kind !== 'wrestling') media.kind = 'series';
+    const isStrongMovie = hasStrongMovieSignals({
+      title: media.title,
+      englishTitle: media.englishTitle,
+      url: mainUrl,
+      categories: media.categories,
+    });
+    if (allTargets.length > 0 && isStrongMovie && allTargets.length <= 1) {
+      // Stray single episode link on a movie page — keep as movie and do not flip section
+      media.seasons = [];
+      media.kind = 'movie';
+      media.categories = sanitizeCategoriesForKind(media.categories, 'movie', media);
+    } else if (allTargets.length > 0) {
+      if (media.kind !== 'wrestling' && !isStrongMovie) {
+        media.kind = 'series';
+        media.categories = sanitizeCategoriesForKind(media.categories, 'series', media);
+      } else if (media.kind === 'series') {
+        media.categories = sanitizeCategoriesForKind(media.categories, 'series', media);
+      }
 
       // Count how many episodes claim canonicalMain (must be <= 1 to prevent cloning series root onto all episodes)
       const matchingMainCount = allTargets.filter(
@@ -7204,6 +7215,136 @@ async function startServer() {
   app.delete('/api/advanced-importer/jobs/:jobId', verifyStaffAdminMiddleware, (req, res) => {
     const deleted = deleteImporterJob(String(req.params.jobId || ''));
     return res.json({ ok: true, deleted });
+  });
+
+  // =========================================================================
+  // Real Media Views & Analytics Persistence (Works for Guests + Signed-In)
+  // =========================================================================
+  const DATA_PERSIST_DIR = path.resolve(process.cwd(), 'data');
+  const MEDIA_VIEWS_FILE = path.join(DATA_PERSIST_DIR, 'media-views.json');
+  const ANALYTICS_DAILY_FILE = path.join(DATA_PERSIST_DIR, 'analytics-daily.json');
+
+  const ensurePersistDir = () => {
+    try {
+      if (!fs.existsSync(DATA_PERSIST_DIR)) {
+        fs.mkdirSync(DATA_PERSIST_DIR, { recursive: true });
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const readJsonFileSafe = <T>(filePath: string, fallback: T): T => {
+    try {
+      if (!fs.existsSync(filePath)) return fallback;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as T;
+      return parsed && typeof parsed === 'object' ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const writeJsonFileAtomic = (filePath: string, payload: unknown) => {
+    try {
+      ensurePersistDir();
+      const tmp = `${filePath}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+      fs.renameSync(tmp, filePath);
+    } catch {
+      // ignore disk write errors
+    }
+  };
+
+  const mediaViewsStore: Record<string, number> = readJsonFileSafe<Record<string, number>>(
+    MEDIA_VIEWS_FILE,
+    {}
+  );
+  const analyticsDailyStore: Record<
+    string,
+    {
+      id: string;
+      playbackStarts: number;
+      playbackCompletes: number;
+      watchlistAdds: number;
+      mediaCounts: Record<string, number>;
+      episodeCounts: Record<string, number>;
+      genreCounts: Record<string, number>;
+      updatedAtMs: number;
+    }
+  > = readJsonFileSafe(ANALYTICS_DAILY_FILE, {});
+
+  app.get('/api/media/views', (_req, res) => {
+    return res.json({ ok: true, viewsByMediaId: mediaViewsStore });
+  });
+
+  app.post('/api/media/:mediaId/view', (req, res) => {
+    const rawId = String(req.params.mediaId || '').trim();
+    const cleanId = rawId.replace(/[^a-zA-Z0-9_\-]/g, '-').slice(0, 128);
+    if (!cleanId) {
+      return res.status(400).json({ ok: false, error: 'Invalid mediaId' });
+    }
+    const nextCount = (Math.max(0, Number(mediaViewsStore[cleanId]) || 0)) + 1;
+    mediaViewsStore[cleanId] = nextCount;
+    writeJsonFileAtomic(MEDIA_VIEWS_FILE, mediaViewsStore);
+    return res.json({ ok: true, mediaId: cleanId, views: nextCount });
+  });
+
+  app.post('/api/analytics/event', (req, res) => {
+    const body = (req.body || {}) as {
+      dayKey?: string;
+      kind?: string;
+      mediaId?: string;
+      episodeKey?: string;
+      genres?: string[];
+    };
+    const dayKey = String(body.dayKey || new Date().toISOString().slice(0, 10))
+      .replace(/[^0-9\-]/g, '')
+      .slice(0, 20);
+    if (!dayKey) return res.status(400).json({ ok: false });
+
+    const rec = analyticsDailyStore[dayKey] || {
+      id: dayKey,
+      playbackStarts: 0,
+      playbackCompletes: 0,
+      watchlistAdds: 0,
+      mediaCounts: {},
+      episodeCounts: {},
+      genreCounts: {},
+      updatedAtMs: Date.now(),
+    };
+
+    const cleanMedia = String(body.mediaId || '').replace(/[^a-zA-Z0-9_\-]/g, '-').slice(0, 128);
+    if (body.kind === 'playback_start') {
+      rec.playbackStarts += 1;
+      if (cleanMedia) rec.mediaCounts[cleanMedia] = (rec.mediaCounts[cleanMedia] || 0) + 1;
+      if (body.episodeKey) {
+        const cleanEp = String(body.episodeKey).replace(/[^a-zA-Z0-9_\-]/g, '-').slice(0, 160);
+        if (cleanEp) rec.episodeCounts[cleanEp] = (rec.episodeCounts[cleanEp] || 0) + 1;
+      }
+      if (Array.isArray(body.genres)) {
+        for (const g of body.genres.slice(0, 4)) {
+          const cleanG = String(g || '').trim().slice(0, 60);
+          if (cleanG) rec.genreCounts[cleanG] = (rec.genreCounts[cleanG] || 0) + 1;
+        }
+      }
+    } else if (body.kind === 'playback_complete') {
+      rec.playbackCompletes += 1;
+    } else if (body.kind === 'watchlist_add') {
+      rec.watchlistAdds += 1;
+    }
+    rec.updatedAtMs = Date.now();
+    analyticsDailyStore[dayKey] = rec;
+    writeJsonFileAtomic(ANALYTICS_DAILY_FILE, analyticsDailyStore);
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/analytics/summary', (req, res) => {
+    const daysLimit = Math.max(1, Math.min(90, Number(req.query.days || 30)));
+    const days = Object.values(analyticsDailyStore)
+      .sort((a, b) => b.id.localeCompare(a.id))
+      .slice(0, daysLimit);
+    return res.json({ ok: true, days });
   });
 
   const httpServer = http.createServer(app);

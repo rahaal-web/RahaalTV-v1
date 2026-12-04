@@ -10,6 +10,7 @@ import {
 } from '../types/media';
 import { normalizeHomeCardStyle } from './cardStyles';
 import { matchesCategoryFilter } from './categoryMatcher';
+import { compareMediaByRealViews } from './mediaViews';
 
 export const HOME_CONFIG_STORAGE_KEY = 'rahaltv_home_config_v1';
 const HERO_FIT_DEFAULT_RESTORED_KEY = 'rahaltv_hero_fit_cover_restored_v1';
@@ -23,6 +24,15 @@ export const DEFAULT_HOME_SECTIONS: HomeSectionConfig[] = [
     source: 'latest',
     limit: 10,
     layout: 'grid',
+  },
+  {
+    id: 'sec-trending',
+    title: 'الأكثر مشاهدة الآن',
+    subtitle: 'الأعمال الأكثر فتحاً ومشاهدة من الزوار الآن',
+    enabled: true,
+    source: 'trending',
+    limit: 10,
+    layout: 'row',
   },
   {
     id: 'sec-movies',
@@ -357,7 +367,7 @@ export function resolveSectionMediaItems(
         })
         .slice(0, limit);
     case 'trending':
-      return [...catalog].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, limit);
+      return [...catalog].sort(compareMediaByRealViews).slice(0, limit);
     case 'ramadan':
       return catalog.filter((i) => matchesCategoryFilter(i, 'رمضان 2026')).slice(0, limit);
     case 'wrestling':

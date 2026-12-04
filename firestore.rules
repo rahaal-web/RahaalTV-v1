@@ -656,6 +656,16 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidMediaViews(data) {
+      return data.keys().hasAll(['id', 'mediaId', 'views', 'lastViewedAtMs', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'mediaId', 'views', 'lastViewedAtMs', 'updatedAt'])
+      && isValidId(data.id)
+      && isValidId(data.mediaId)
+      && data.views is int && data.views >= 1
+      && (data.lastViewedAtMs is int || data.lastViewedAtMs is float) && data.lastViewedAtMs >= 0
+      && data.updatedAt is timestamp;
+    }
+
     function isValidAdminActivityLog(data) {
       return data.keys().hasAll([
         'id', 'adminUid', 'adminName', 'rawCommand', 'understoodCommand',
@@ -1425,6 +1435,27 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if isOwnerAdmin() && docId in ['appearance', 'nav_layout', 'moderator_perms', 'db_connections'];
+    }
+
+    match /media_views/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(mediaId)
+        && isValidMediaViews(incoming())
+        && incoming().id == mediaId
+        && incoming().mediaId == mediaId
+        && incoming().views == 1
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(mediaId)
+        && isValidMediaViews(incoming())
+        && incoming().id == existing().id
+        && incoming().mediaId == existing().mediaId
+        && incoming().views == existing().views + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['views', 'lastViewedAtMs', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if isOwnerAdmin() && isValidId(mediaId);
     }
   }
 }

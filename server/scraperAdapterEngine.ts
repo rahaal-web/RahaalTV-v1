@@ -23,6 +23,10 @@ import {
   normalizeAdapterDomain,
   normalizeScraperAdapter,
 } from '../src/lib/scraperAdapterUtils.ts';
+import {
+  hasStrongMovieSignals,
+  sanitizeCategoriesForKind,
+} from '../src/lib/catalogClassifier.ts';
 
 const ADAPTER_CACHE_FILE = path.resolve(process.cwd(), '.rahaltv-adapters.json');
 
@@ -2560,10 +2564,23 @@ export async function executeAdapterScrape(params: {
       seasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
     }
 
-    if (seasons.length > 0) {
+    const totalAdapterEps = seasons.reduce((sum, s) => sum + s.episodes.length, 0);
+    const strongMovie = hasStrongMovieSignals({
+      title: media.title,
+      englishTitle: media.englishTitle,
+      url: effectiveUrl,
+      categories: media.categories,
+    });
+    if (seasons.length > 0 && !(strongMovie && totalAdapterEps <= 1)) {
       media.seasons = seasons;
-      if (media.kind !== 'wrestling') media.kind = 'series';
+      if (media.kind !== 'wrestling' && !strongMovie) {
+        media.kind = 'series';
+      }
+    } else if (strongMovie) {
+      media.seasons = [];
+      media.kind = 'movie';
     }
+    media.categories = sanitizeCategoriesForKind(media.categories, media.kind, media);
 
     const provenanceMap = new Map<
       string,

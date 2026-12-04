@@ -70,6 +70,7 @@ export interface MediaItem {
   imdb: number;
   votes: string;
   views: number;
+  realViews?: number;
   likes: number;
   pinned?: boolean;
   isNew?: boolean;

@@ -60,6 +60,14 @@ import {
   sortMediaCatalog,
 } from './lib/catalogCache';
 import { FALLBACK_BACKDROP, FALLBACK_POSTER } from './lib/mediaFilters';
+import {
+  fetchBackendMediaViews,
+  loadLocalMediaViewsMap,
+  mergeMediaViewsMaps,
+  recordRealMediaView,
+  sanitizeViewMediaId,
+  subscribeFirestoreMediaViews,
+} from './lib/mediaViews';
 
 configureCatalogCacheFallbacks(FALLBACK_POSTER, FALLBACK_BACKDROP);
 import { getPosterUrl } from './lib/mediaImages';
@@ -344,6 +352,9 @@ export default function App() {
   const [ratingsByMediaId, setRatingsByMediaId] = useState<
     Record<string, { average: number; count: number }>
   >({});
+  const [realViewsByMediaId, setRealViewsByMediaId] = useState<Record<string, number>>(() =>
+    loadLocalMediaViewsMap()
+  );
   const [initialMediaLoaded, setInitialMediaLoaded] = useState(false);
   const [dbConnectionStatus, setDbConnectionStatus] =
     useState<FirestoreConnectionStatus>('connecting');
@@ -441,10 +452,14 @@ export default function App() {
     }
   });
 
+  const [starterOverrides, setStarterOverrides] = useState<Record<string, MediaItem>>({});
+
   const isFirestoreSeeded = firestoreCatalog.length > 0;
   const visibleStarterItems = starterCleared
     ? []
-    : CATALOG_ITEMS.filter((item) => !dismissedStarterIds.includes(item.id));
+    : CATALOG_ITEMS
+        .filter((item) => !dismissedStarterIds.includes(item.id))
+        .map((item) => starterOverrides[item.id] || item);
   // Never flash demo starter items while initial database load is still in flight
   const rawActiveCatalog = isFirestoreSeeded
     ? firestoreCatalog
@@ -455,9 +470,15 @@ export default function App() {
     () =>
       rawActiveCatalog.map((item) => {
         const agg = ratingsByMediaId[sanitizeRatingMediaId(item.id)];
-        return agg ? { ...item, communityRating: agg } : item;
+        const realCount = realViewsByMediaId[sanitizeViewMediaId(item.id)] || 0;
+        const nextViews = realCount > 0 ? Math.max(Number(item.views) || 0, realCount) : item.views;
+        return {
+          ...item,
+          ...(agg ? { communityRating: agg } : {}),
+          ...(realCount > 0 ? { realViews: realCount, views: nextViews } : {}),
+        };
       }),
-    [rawActiveCatalog, ratingsByMediaId]
+    [rawActiveCatalog, ratingsByMediaId, realViewsByMediaId]
   );
   const matchedSingleMedia = useMemo(() => {
     if (requestedWatchKey) {
@@ -1298,7 +1319,17 @@ export default function App() {
         }
       );
       secondaryUnsubs.push(unsubRatings);
+
+      const unsubMediaViews = subscribeFirestoreMediaViews((cloudViews) => {
+        setRealViewsByMediaId((prev) => mergeMediaViewsMaps(prev, cloudViews));
+      });
+      secondaryUnsubs.push(unsubMediaViews);
     };
+
+    void fetchBackendMediaViews().then((serverViews) => {
+      if (cancelled || Object.keys(serverViews).length === 0) return;
+      setRealViewsByMediaId((prev) => mergeMediaViewsMaps(prev, serverViews));
+    });
 
     const stage2FallbackTimer = window.setTimeout(() => {
       attachSecondaryListeners();
@@ -1901,6 +1932,27 @@ export default function App() {
     navigateToRoute({ view: 'home' });
   }, [navigateToRoute]);
 
+  const trackMediaView = useCallback(
+    (mediaId: string, source: 'open' | 'play') => {
+      void recordRealMediaView({
+        mediaId,
+        source,
+        isSignedIn: Boolean(firebaseUser),
+        onOptimisticIncrement: (cleanId, nextCount) => {
+          setRealViewsByMediaId((prev) =>
+            (prev[cleanId] || 0) >= nextCount ? prev : { ...prev, [cleanId]: nextCount }
+          );
+        },
+      });
+    },
+    [firebaseUser]
+  );
+
+  useEffect(() => {
+    if (view !== 'single' || !matchedSingleMedia?.id) return;
+    trackMediaView(matchedSingleMedia.id, 'open');
+  }, [view, matchedSingleMedia?.id, trackMediaView]);
+
   const handleSelectMedia = useCallback(
     (item: MediaItem, openDownloads = false) => {
       if (typeof window !== 'undefined') {
@@ -2146,6 +2198,17 @@ export default function App() {
     });
   };
 
+  const handleUpdateStarterItems = (updatedItems: MediaItem[]) => {
+    if (updatedItems.length === 0) return;
+    setStarterOverrides((prev) => {
+      const next = { ...prev };
+      for (const item of updatedItems) {
+        next[item.id] = item;
+      }
+      return next;
+    });
+  };
+
   const handleClearAllStarterItems = () => {
     setStarterCleared(true);
     setDismissedStarterIds(CATALOG_ITEMS.map((item) => item.id));
@@ -2330,6 +2393,7 @@ export default function App() {
             onExitDashboard={navigateHome}
             onPreviewMedia={(item) => handleSelectMedia(item, false)}
             onDeleteStarterItems={handleDeleteStarterItems}
+            onUpdateStarterItems={handleUpdateStarterItems}
             onClearAllStarterItems={handleClearAllStarterItems}
             onRestoreStarterItems={handleRestoreStarterItems}
             onNotify={showToast}
@@ -2490,9 +2554,10 @@ export default function App() {
             onRetryLoad={() => setDbReconnectNonce((n) => n + 1)}
             onSelectMedia={handleSelectMedia}
             onApplyFilter={handleApplyFilter}
-            onPlayNow={(item) =>
-              openOverlay('player', () => setPlayerState({ item, episode: 1 }))
-            }
+            onPlayNow={(item) => {
+              trackMediaView(item.id, 'play');
+              openOverlay('player', () => setPlayerState({ item, episode: 1 }));
+            }}
             onOpenContact={() =>
               openOverlay('footer_topic', () => setFooterTopic('requests'))
             }
@@ -2734,9 +2799,10 @@ export default function App() {
         playerTheme={siteSettings.playerTheme}
         popupShieldConfig={siteSettings.popupShield}
         onClose={() => closeTopOverlay()}
-        onWatchFull={(item) =>
-          openOverlay('player', () => setPlayerState({ item, episode: 1 }))
-        }
+        onWatchFull={(item) => {
+          trackMediaView(item.id, 'play');
+          openOverlay('player', () => setPlayerState({ item, episode: 1 }));
+        }}
       />
 
       {playerState && (

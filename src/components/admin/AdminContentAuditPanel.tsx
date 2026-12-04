@@ -1,19 +1,30 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   CheckSquare,
   Edit3,
   Film,
+  Filter,
   Image as ImageIcon,
   Layers,
   RefreshCw,
+  Search,
   ServerCrash,
   ShieldAlert,
   Sparkles,
   Square,
   Trash2,
+  Tv,
+  Wrench,
 } from 'lucide-react';
+import {
+  applyMediaSectionFix,
+  classifyMediaItemSection,
+  SectionClassificationResult,
+  SectionMismatchType,
+} from '../../lib/catalogClassifier';
 import {
   AuditIssueCategory,
   AuditSeverity,
@@ -30,10 +41,12 @@ interface AdminContentAuditPanelProps {
   busyAction?: boolean;
   onEditMedia: (item: MediaItem) => void;
   onDeleteMediaIds?: (ids: string[]) => Promise<void> | void;
+  onUpdateMediaItems?: (items: MediaItem[]) => Promise<void> | void;
   onNavigateImages: () => void;
 }
 
 const CATEGORY_LABELS: Record<AuditIssueCategory, string> = {
+  wrong_section: 'أخطاء الأقسام (أفلام / مسلسلات)',
   duplicate: 'تكرارات محتملة',
   zero_servers: 'بدون سيرفرات تشغيل',
   suspicious_server_url: 'روابط سيرفرات مشبوهة',
@@ -47,6 +60,14 @@ const KIND_LABELS: Record<MediaKind, string> = {
   series: 'مسلسل',
   tv: 'برنامج / مسرحية',
   wrestling: 'مصارعة حرة',
+};
+
+const MISMATCH_LABELS: Record<SectionMismatchType, string> = {
+  movie_in_series: 'فيلم داخل قسم المسلسلات',
+  series_in_movie: 'مسلسل داخل قسم الأفلام',
+  tv_mismatch: 'برنامج / مسرحية في قسم خاطئ',
+  wrestling_mismatch: 'مصارعة في قسم خاطئ',
+  mixed_categories: 'تداخل تصنيفات بين الأقسام',
 };
 
 const SEVERITY_BADGE: Record<AuditSeverity, { label: string; cls: string }> = {
@@ -64,24 +85,92 @@ const SEVERITY_BADGE: Record<AuditSeverity, { label: string; cls: string }> = {
   },
 };
 
+type SectionReviewFilterMode =
+  | 'detected'
+  | 'movie_in_series'
+  | 'series_in_movie'
+  | 'mixed_categories'
+  | 'all_catalog';
+
 export function AdminContentAuditPanel({
   catalog,
   busyAction = false,
   onEditMedia,
   onDeleteMediaIds,
+  onUpdateMediaItems,
   onNavigateImages,
 }: AdminContentAuditPanelProps) {
-  const [categoryFilter, setCategoryFilter] = useState<'all' | AuditIssueCategory>('duplicate');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | AuditIssueCategory>('wrong_section');
   const [severityFilter, setSeverityFilter] = useState<'all' | AuditSeverity>('all');
   const [ignoreYearForDuplicates, setIgnoreYearForDuplicates] = useState(false);
   const [selectedDuplicateIds, setSelectedDuplicateIds] = useState<string[]>([]);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [scanNonce, setScanNonce] = useState(0);
 
+  // Section Review & Filter Tool State
+  const [sectionFilterMode, setSectionFilterMode] = useState<SectionReviewFilterMode>('detected');
+  const [sectionCurrentKindFilter, setSectionCurrentKindFilter] = useState<'all' | MediaKind>('all');
+  const [sectionSearch, setSectionSearch] = useState('');
+  const [selectedSectionIds, setSelectedSectionIds] = useState<string[]>([]);
+  const [targetKindOverrides, setTargetKindOverrides] = useState<Record<string, MediaKind>>({});
+
   const report = useMemo(() => {
     void scanNonce;
     return runCatalogContentAudit(catalog);
   }, [catalog, scanNonce]);
+
+  const sectionReviewRows = useMemo(() => {
+    void scanNonce;
+    return catalog.map((item) => ({
+      item,
+      classification: classifyMediaItemSection(item),
+    }));
+  }, [catalog, scanNonce]);
+
+  const sectionStats = useMemo(() => {
+    let totalMismatches = 0;
+    let movieInSeries = 0;
+    let seriesInMovie = 0;
+    let mixedCategories = 0;
+    for (const row of sectionReviewRows) {
+      const mt = row.classification.mismatchType;
+      if (!mt) continue;
+      totalMismatches += 1;
+      if (mt === 'movie_in_series') movieInSeries += 1;
+      else if (mt === 'series_in_movie') seriesInMovie += 1;
+      else if (mt === 'mixed_categories') mixedCategories += 1;
+    }
+    return { totalMismatches, movieInSeries, seriesInMovie, mixedCategories };
+  }, [sectionReviewRows]);
+
+  const filteredSectionRows = useMemo(() => {
+    const q = sectionSearch.trim().toLowerCase();
+    return sectionReviewRows.filter(({ item, classification }) => {
+      if (sectionFilterMode === 'detected' && !classification.mismatchType) return false;
+      if (sectionFilterMode === 'movie_in_series' && classification.mismatchType !== 'movie_in_series') {
+        return false;
+      }
+      if (sectionFilterMode === 'series_in_movie' && classification.mismatchType !== 'series_in_movie') {
+        return false;
+      }
+      if (
+        sectionFilterMode === 'mixed_categories' &&
+        classification.mismatchType !== 'mixed_categories' &&
+        classification.mismatchType !== 'tv_mismatch' &&
+        classification.mismatchType !== 'wrestling_mismatch'
+      ) {
+        return false;
+      }
+      if (sectionCurrentKindFilter !== 'all' && item.kind !== sectionCurrentKindFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${item.title} ${item.englishTitle} ${(item.categories || []).join(' ')} ${item.id}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [sectionReviewRows, sectionFilterMode, sectionCurrentKindFilter, sectionSearch]);
 
   const duplicateGroups = useMemo(() => {
     void scanNonce;
@@ -98,6 +187,11 @@ export function AdminContentAuditPanel({
     return selectedDuplicateIds.filter((id) => existingIds.has(id));
   }, [catalog, selectedDuplicateIds]);
 
+  const validSelectedSectionIds = useMemo(() => {
+    const existingIds = new Set(catalog.map((m) => m.id));
+    return selectedSectionIds.filter((id) => existingIds.has(id));
+  }, [catalog, selectedSectionIds]);
+
   const filteredFindings = useMemo(() => {
     return report.findings.filter((f) => {
       if (categoryFilter !== 'all' && f.category !== categoryFilter) return false;
@@ -107,6 +201,13 @@ export function AdminContentAuditPanel({
   }, [report.findings, categoryFilter, severityFilter]);
 
   const mediaMap = useMemo(() => new Map(catalog.map((m) => [m.id, m])), [catalog]);
+  const classificationMap = useMemo(() => {
+    const m = new Map<string, SectionClassificationResult>();
+    for (const row of sectionReviewRows) {
+      m.set(row.item.id, row.classification);
+    }
+    return m;
+  }, [sectionReviewRows]);
 
   const toggleDuplicateSelection = (id: string) => {
     setSelectedDuplicateIds((prev) =>
@@ -116,6 +217,67 @@ export function AdminContentAuditPanel({
 
   const selectAllExtraDuplicates = () => {
     setSelectedDuplicateIds(Array.from(new Set(allExtraDuplicateIds)));
+  };
+
+  const toggleSectionSelection = (id: string) => {
+    setSelectedSectionIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectAllFilteredSectionRows = () => {
+    const ids = filteredSectionRows.map((r) => r.item.id);
+    const allSelected = ids.length > 0 && ids.every((id) => validSelectedSectionIds.includes(id));
+    if (allSelected) {
+      const drop = new Set(ids);
+      setSelectedSectionIds((prev) => prev.filter((id) => !drop.has(id)));
+    } else {
+      setSelectedSectionIds(Array.from(new Set([...validSelectedSectionIds, ...ids])));
+    }
+  };
+
+  const handleApplySingleSectionFix = async (item: MediaItem, targetKind?: MediaKind) => {
+    if (!onUpdateMediaItems) return;
+    const fixed = applyMediaSectionFix(item, targetKind);
+    await onUpdateMediaItems([fixed]);
+    setSelectedSectionIds((prev) => prev.filter((id) => id !== item.id));
+    setTargetKindOverrides((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+  };
+
+  const handleApplyBulkSectionFix = async (forcedTargetKind?: MediaKind) => {
+    if (!onUpdateMediaItems) return;
+    const targetIds =
+      validSelectedSectionIds.length > 0
+        ? validSelectedSectionIds
+        : filteredSectionRows
+            .filter((r) => Boolean(r.classification.mismatchType))
+            .map((r) => r.item.id);
+
+    if (targetIds.length === 0) return;
+
+    const fixedItems: MediaItem[] = [];
+    for (const id of targetIds) {
+      const item = mediaMap.get(id);
+      if (!item) continue;
+      const cls = classificationMap.get(id);
+      const chosenKind =
+        forcedTargetKind || targetKindOverrides[id] || cls?.suggestedKind || item.kind;
+      fixedItems.push(applyMediaSectionFix(item, chosenKind));
+    }
+
+    if (fixedItems.length === 0) return;
+    await onUpdateMediaItems(fixedItems);
+    const fixedSet = new Set(fixedItems.map((i) => i.id));
+    setSelectedSectionIds((prev) => prev.filter((id) => !fixedSet.has(id)));
+    setTargetKindOverrides((prev) => {
+      const next = { ...prev };
+      for (const id of fixedSet) delete next[id];
+      return next;
+    });
   };
 
   const handleConfirmDelete = async () => {
@@ -137,10 +299,10 @@ export function AdminContentAuditPanel({
         <div>
           <h2 className="font-display text-lg font-extrabold text-white flex items-center gap-2">
             <ShieldAlert className="w-5 h-5 text-[#f9c400]" />
-            <span>مركز فحص جودة المحتوى وإدارة التكرارات</span>
+            <span>مركز فحص الجودة وفلترة تصنيف الأقسام (أفلام ⇄ مسلسلات)</span>
           </h2>
           <p className="text-xs text-[#b7c9ef] mt-1">
-            تحليل شامل لـ {report.scannedCount} عمل لاكتشاف المحتوى المكرر وتحديده وحذفه بأمان، بالإضافة إلى الحلقات المفقودة والسيرفرات المعطلة.
+            تحليل شامل لـ {report.scannedCount} عمل لاكتشاف الأفلام الموضوعة في قسم المسلسلات والعكس وإرجاع كل عمل لقسمه الصحيح، بالإضافة لإدارة التكرارات والسيرفرات.
           </p>
         </div>
 
@@ -166,10 +328,14 @@ export function AdminContentAuditPanel({
       </div>
 
       {/* Category Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
         {(Object.keys(CATEGORY_LABELS) as AuditIssueCategory[]).map((cat) => {
           const count =
-            cat === 'duplicate' ? duplicateGroups.length : report.countsByCategory[cat];
+            cat === 'duplicate'
+              ? duplicateGroups.length
+              : cat === 'wrong_section'
+                ? sectionStats.totalMismatches
+                : report.countsByCategory[cat];
           const active = categoryFilter === cat;
           return (
             <button
@@ -184,6 +350,11 @@ export function AdminContentAuditPanel({
             >
               <p className="text-[11px] font-bold text-[#b7c9ef]">{CATEGORY_LABELS[cat]}</p>
               <p className="text-2xl font-black text-white mt-1 tabular-nums">{count}</p>
+              {cat === 'wrong_section' && sectionStats.movieInSeries > 0 && (
+                <p className="text-[10px] font-bold text-[#ff9f9d] mt-0.5 tabular-nums">
+                  {sectionStats.movieInSeries} فيلم في المسلسلات
+                </p>
+              )}
               {cat === 'duplicate' && allExtraDuplicateIds.length > 0 && (
                 <p className="text-[10px] font-bold text-[#f9c400] mt-0.5 tabular-nums">
                   {allExtraDuplicateIds.length} نسخة زائدة
@@ -193,6 +364,294 @@ export function AdminContentAuditPanel({
           );
         })}
       </div>
+
+      {/* Interactive Section Filter & Reclassification Tool */}
+      {(categoryFilter === 'wrong_section' || categoryFilter === 'all') && (
+        <div className="rounded-3xl bg-[#0c1821] border border-sky-400/25 p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <h3 className="font-display text-base font-extrabold text-white flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-sky-400" />
+                <span>أداة فلترة ومراجعة الأقسام (إرجاع الأفلام والمسلسلات لمكانها الصحيح)</span>
+              </h3>
+              <p className="text-xs text-[#b7c9ef] mt-1">
+                تكتشف الأداة الأفلام التي جُلبت في قسم المسلسلات أو المسلسلات الموضوعة في قسم الأفلام أو التداخل في التصنيفات، وتعيد كل عمل لقسمه الصحيح مع تنظيف التصنيفات تلقائياً.
+              </p>
+            </div>
+
+            {onUpdateMediaItems && (
+              <div className="flex flex-wrap items-center gap-2">
+                {sectionStats.totalMismatches > 0 && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => void handleApplyBulkSectionFix()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#4CAF50] hover:bg-[#43a047] disabled:opacity-40 px-4 py-2 text-xs font-black text-white cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>
+                      {validSelectedSectionIds.length > 0
+                        ? `إرجاع المحدد لأقسامه الصحيحة (${validSelectedSectionIds.length})`
+                        : `إرجاع كل المكتشف تلقائياً (${sectionStats.totalMismatches})`}
+                    </span>
+                  </button>
+                )}
+
+                {validSelectedSectionIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleApplyBulkSectionFix('movie')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 px-3 py-2 text-xs font-extrabold text-sky-200 cursor-pointer"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>تحويل المحدد ← فيلم فقط</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleApplyBulkSectionFix('series')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 px-3 py-2 text-xs font-extrabold text-amber-200 cursor-pointer"
+                    >
+                      <Tv className="w-3.5 h-3.5" />
+                      <span>تحويل المحدد ← مسلسل فقط</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Filter Bar */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  {
+                    id: 'detected',
+                    label: `المشاكل المكتشفة (${sectionStats.totalMismatches})`,
+                  },
+                  {
+                    id: 'movie_in_series',
+                    label: `أفلام في قسم المسلسلات (${sectionStats.movieInSeries})`,
+                  },
+                  {
+                    id: 'series_in_movie',
+                    label: `مسلسلات في قسم الأفلام (${sectionStats.seriesInMovie})`,
+                  },
+                  {
+                    id: 'mixed_categories',
+                    label: `تداخل أقسام (${sectionStats.mixedCategories})`,
+                  },
+                  {
+                    id: 'all_catalog',
+                    label: `كل المكتبة للمراجعة اليدوية (${catalog.length})`,
+                  },
+                ] as Array<{ id: SectionReviewFilterMode; label: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSectionFilterMode(tab.id)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${
+                    sectionFilterMode === tab.id
+                      ? 'bg-[#f9c400] border-[#f9c400] text-[#06131c]'
+                      : 'bg-[#1a242e] border-white/10 text-[#b7c9ef] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#b7c9ef] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={sectionSearch}
+                  onChange={(e) => setSectionSearch(e.target.value)}
+                  placeholder="بحث بالعنوان أو التصنيف..."
+                  className="rounded-xl bg-[#121f2b] border border-white/15 pr-8 pl-3 py-1.5 text-xs text-white placeholder:text-[#b7c9ef]/60 focus:outline-none focus:border-sky-400"
+                />
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#121f2b] border border-white/15 px-2.5 py-1.5">
+                <Filter className="w-3.5 h-3.5 text-[#b7c9ef]" />
+                <select
+                  value={sectionCurrentKindFilter}
+                  onChange={(e) => setSectionCurrentKindFilter(e.target.value as 'all' | MediaKind)}
+                  aria-label="فلترة حسب القسم الحالي"
+                  className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
+                >
+                  <option value="all" className="bg-[#0c1821]">القسم الحالي: الكل</option>
+                  <option value="movie" className="bg-[#0c1821]">القسم الحالي: أفلام</option>
+                  <option value="series" className="bg-[#0c1821]">القسم الحالي: مسلسلات</option>
+                  <option value="tv" className="bg-[#0c1821]">القسم الحالي: برامج / مسرحيات</option>
+                  <option value="wrestling" className="bg-[#0c1821]">القسم الحالي: مصارعة</option>
+                </select>
+              </div>
+
+              {filteredSectionRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllFilteredSectionRows}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1a242e] hover:bg-white/10 border border-white/10 px-3 py-1.5 text-xs font-bold text-[#f9c400] cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>
+                    {filteredSectionRows.every((r) => validSelectedSectionIds.includes(r.item.id))
+                      ? 'إلغاء تحديد الكل'
+                      : `تحديد الكل (${filteredSectionRows.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {filteredSectionRows.length === 0 ? (
+            <div className="rounded-2xl bg-[#1a242e]/45 border border-[#4CAF50]/25 p-6 text-center space-y-1.5">
+              <CheckCircle2 className="w-7 h-7 text-[#4CAF50] mx-auto" />
+              <p className="text-sm font-extrabold text-white">
+                {sectionFilterMode === 'detected'
+                  ? 'جميع الأعمال مصنفة في أقسامها الصحيحة!'
+                  : 'لا توجد أعمال مطابقة لخيارات الفلترة الحالية'}
+              </p>
+              <p className="text-xs text-[#b7c9ef]">
+                {sectionFilterMode === 'detected'
+                  ? 'يمكنك اختيار "كل المكتبة للمراجعة اليدوية" أعلاه إذا أردت نقل أي عمل يدوياً بين الأفلام والمسلسلات.'
+                  : 'جرّب تغيير كلمة البحث أو نوع الفلتر.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+              {filteredSectionRows.slice(0, 120).map(({ item, classification }) => {
+                const isSelected = validSelectedSectionIds.includes(item.id);
+                const chosenTargetKind =
+                  targetKindOverrides[item.id] || classification.suggestedKind;
+                const previewFixed = applyMediaSectionFix(item, chosenTargetKind);
+                const epCount = (item.seasons || []).reduce(
+                  (sum, s) => sum + (s.episodes?.length || 0),
+                  0
+                );
+                const hasPendingChange =
+                  Boolean(classification.mismatchType) ||
+                  chosenTargetKind !== item.kind;
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl border p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                      isSelected
+                        ? 'bg-sky-500/10 border-sky-400/50'
+                        : classification.mismatchType
+                          ? 'bg-[#121f2b] border-[#f9c400]/30'
+                          : 'bg-[#121f2b]/70 border-white/10'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSectionSelection(item.id)}
+                        aria-label={`تحديد ${item.title}`}
+                        className="mt-1.5 h-4 w-4 accent-sky-400 cursor-pointer shrink-0"
+                      />
+                      <img
+                        src={getPosterUrl(item, 'admin_thumb')}
+                        alt={item.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-16 w-11 rounded-lg object-cover object-top shrink-0 border border-white/10"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="text-xs sm:text-sm font-extrabold text-white truncate">
+                            {item.title}
+                          </h4>
+                          <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold text-[#b7c9ef]">
+                            الحالي: {KIND_LABELS[item.kind]}
+                          </span>
+                          {classification.mismatchType && (
+                            <span className="rounded-md bg-[#D92321]/20 border border-[#D92321]/45 px-2 py-0.5 text-[10px] font-black text-[#ff9f9d]">
+                              {MISMATCH_LABELS[classification.mismatchType]}
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="text-[11px] text-[#b7c9ef] truncate">
+                          {item.year || '—'} • {item.servers?.length || 0} سيرفر • {epCount} حلقة •
+                          التصنيفات الحالية: {(item.categories || []).join('، ') || '—'}
+                        </p>
+
+                        {classification.reason && (
+                          <p className="text-[11px] font-bold text-[#f9c400]">
+                            {classification.reason}
+                          </p>
+                        )}
+
+                        <p className="text-[11px] text-emerald-300">
+                          بعد الإصلاح ({KIND_LABELS[chosenTargetKind]}):{' '}
+                          <span className="font-bold">
+                            {previewFixed.categories.join(' • ')}
+                          </span>
+                          {chosenTargetKind === 'movie' && epCount > 0 && ' (سيتم تنظيف الحلقات الوهمية)'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <select
+                        value={chosenTargetKind}
+                        onChange={(e) =>
+                          setTargetKindOverrides((prev) => ({
+                            ...prev,
+                            [item.id]: e.target.value as MediaKind,
+                          }))
+                        }
+                        aria-label={`القسم الصحيح لـ ${item.title}`}
+                        className="rounded-xl bg-[#0c1821] border border-white/15 px-3 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-[#f9c400] cursor-pointer"
+                      >
+                        <option value="movie">إرجاع إلى: فيلم فقط</option>
+                        <option value="series">إرجاع إلى: مسلسل فقط</option>
+                        <option value="tv">إرجاع إلى: برنامج / مسرحية</option>
+                        <option value="wrestling">إرجاع إلى: مصارعة حرة</option>
+                      </select>
+
+                      {onUpdateMediaItems && (
+                        <button
+                          type="button"
+                          disabled={busyAction || !hasPendingChange}
+                          onClick={() => void handleApplySingleSectionFix(item, chosenTargetKind)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#4CAF50] hover:bg-[#43a047] disabled:opacity-40 px-3.5 py-1.5 text-xs font-extrabold text-white cursor-pointer"
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>إرجاع الآن</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onEditMedia(item)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#1a242e] hover:bg-sky-500/20 border border-white/10 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {filteredSectionRows.length > 120 && (
+                <p className="text-center text-[11px] text-[#b7c9ef] pt-2">
+                  يتم عرض أول 120 نتيجة — استخدم مربع البحث أو زر التحديد الجماعي لتضييق النطاق.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Interactive Duplicate Content Manager */}
       {(categoryFilter === 'duplicate' || categoryFilter === 'all') && (
@@ -455,8 +914,9 @@ export function AdminContentAuditPanel({
         </div>
       </div>
 
-      {/* Findings List (for non-duplicate audit items or combined view) */}
+      {/* Findings List (for non-duplicate / non-wrong_section audit items or combined view) */}
       {categoryFilter !== 'duplicate' &&
+        categoryFilter !== 'wrong_section' &&
         (filteredFindings.length === 0 ? (
           <div className="rounded-3xl bg-[#0c1821] border border-[#4CAF50]/30 p-10 text-center space-y-2">
             <CheckCircle2 className="w-8 h-8 text-[#4CAF50] mx-auto" />

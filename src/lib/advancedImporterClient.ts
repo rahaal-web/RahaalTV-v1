@@ -9,6 +9,7 @@ import {
   updateJobItemsStatusApi,
 } from './advancedImporterTransport';
 import type { CastMember, MediaItem } from '../types/media';
+import { resolveEffectiveTargetKindAndCategories } from './catalogClassifier';
 import type {
   AdvancedImportedMovie,
   DuplicateMatchInfo,
@@ -187,17 +188,22 @@ export function mapImportedMovieToMediaItem(
   }
 ): MediaItem {
   const targetCat = String(options?.targetCategory || '').trim();
-  const categories = Array.from(
-    new Set(
-      [
-        ...(targetCat ? [targetCat] : []),
-        ...(movie.categories || []),
-      ]
-        .map((c) => c.trim())
-        .filter(Boolean)
-    )
-  ).slice(0, 10);
-  if (categories.length === 0) categories.push('افلام');
+  const totalEpisodesCount = (movie.seasons || []).reduce(
+    (sum, s) => sum + (Array.isArray(s.episodes) ? s.episodes.length : 0),
+    0
+  );
+  const { kind: resolvedKind, categories } = resolveEffectiveTargetKindAndCategories({
+    kind: movie.kind || 'movie',
+    categories: movie.categories,
+    targetCategory: targetCat,
+    title: movie.title,
+    englishTitle: movie.englishTitle,
+    country: movie.country,
+    language: movie.language,
+    genres: movie.genres,
+    seasonsCount: (movie.seasons || []).length,
+    episodesCount: totalEpisodesCount,
+  });
 
   const genres = Array.from(
     new Set(
@@ -231,7 +237,7 @@ export function mapImportedMovieToMediaItem(
     slug: options?.existingItem?.slug || movie.slug || finalId,
     title: movie.title.trim() || 'فيلم مستورد',
     englishTitle: movie.englishTitle.trim() || movie.title.trim() || 'Imported Movie',
-    kind: movie.kind || 'movie',
+    kind: resolvedKind,
     categories,
     genres,
     year: String(movie.year || '2026').slice(0, 10),

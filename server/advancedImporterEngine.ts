@@ -12,6 +12,10 @@ import {
   extractJsonLdNodes,
   isJunkImageCandidate,
 } from '../src/lib/imageMatching.ts';
+import {
+  hasStrongMovieSignals,
+  sanitizeCategoriesForKind,
+} from '../src/lib/catalogClassifier.ts';
 import type { ScraperAdapter } from '../src/types/scraperAdapter.ts';
 import type { BaselineParseFn, BaselineScrapedMedia } from './scraperAdapterEngine.ts';
 import type {
@@ -540,6 +544,32 @@ export function buildAdvancedMovieRecord(
   const poster = baseMedia.poster_url || baseMedia.poster || '';
   const backdrop = baseMedia.backdrop_url || baseMedia.backdrop || '';
 
+  const resolvedTitle = extra.arabicTitle || cleanStr(baseMedia.title) || 'فيلم مستورد';
+  const resolvedEnglish = extra.englishTitle || cleanStr(baseMedia.englishTitle) || extra.arabicTitle;
+  const baseEpsCount = (baseMedia.seasons || []).reduce(
+    (sum, s) => sum + (Array.isArray(s.episodes) ? s.episodes.length : 0),
+    0
+  );
+  const strongMovie = hasStrongMovieSignals({
+    title: resolvedTitle,
+    englishTitle: resolvedEnglish,
+    url: canonicalUrl,
+    categories: baseMedia.categories,
+  });
+  let resolvedKind = baseMedia.kind || 'movie';
+  let resolvedSeasons = baseMedia.seasons || [];
+  if (resolvedKind === 'series' && strongMovie && baseEpsCount <= 1) {
+    resolvedKind = 'movie';
+    resolvedSeasons = [];
+  }
+  const sanitizedCategories = sanitizeCategoriesForKind(baseMedia.categories, resolvedKind, {
+    title: resolvedTitle,
+    englishTitle: resolvedEnglish,
+    country: baseMedia.country,
+    language: baseMedia.language,
+    genres: baseMedia.genres,
+  });
+
   return {
     id,
     externalId,
@@ -547,14 +577,14 @@ export function buildAdvancedMovieRecord(
     imdbId: cleanStr(baseMedia.imdbId),
     sourceUrl: canonicalUrl,
     sourceDomain,
-    title: extra.arabicTitle || cleanStr(baseMedia.title) || 'فيلم مستورد',
-    englishTitle: extra.englishTitle || cleanStr(baseMedia.englishTitle) || extra.arabicTitle,
+    title: resolvedTitle,
+    englishTitle: resolvedEnglish,
     story: cleanStr(baseMedia.story || extra.arabicTitle).slice(0, 2800),
     tagline: cleanStr(baseMedia.tagline || baseMedia.story || extra.arabicTitle).slice(0, 380),
     year,
     releaseDate: extra.releaseDate || year,
-    kind: baseMedia.kind || 'movie',
-    categories: (baseMedia.categories || ['افلام']).filter(Boolean).slice(0, 10),
+    kind: resolvedKind,
+    categories: sanitizedCategories,
     genres: (baseMedia.genres || ['دراما']).filter(Boolean).slice(0, 10),
     tags: extra.tags,
     duration: cleanStr(baseMedia.duration) || '120 دقيقة',
@@ -597,7 +627,7 @@ export function buildAdvancedMovieRecord(
       format: cleanStr(d.format) || 'MP4',
       url: cleanStr(d.url),
     })),
-    seasons: baseMedia.seasons || [],
+    seasons: resolvedSeasons,
   };
 }
 

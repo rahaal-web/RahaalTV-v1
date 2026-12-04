@@ -24,6 +24,7 @@ import {
 } from './clientScraper';
 import { scrapeSingleWithAdapterInBrowser } from './clientAdapterEngine';
 import { extractCleanEnglishTitleCandidate } from './imageMatching';
+import { hasStrongMovieSignals, sanitizeCategoriesForKind } from './catalogClassifier';
 import { loadLocalScraperAdapters, matchAdapterForUrl } from './scraperAdapterUtils';
 
 const STORAGE_BROWSER_SOURCE_INDEX = 'rahaltv_adv_browser_source_index_v1';
@@ -164,6 +165,30 @@ function buildAdvancedMovieRecordBrowser(
   const poster = baseMedia.poster_url || baseMedia.poster || '';
   const backdrop = baseMedia.backdrop_url || baseMedia.backdrop || '';
 
+  const baseEpsCount = (baseMedia.seasons || []).reduce(
+    (sum, s) => sum + (Array.isArray(s.episodes) ? s.episodes.length : 0),
+    0
+  );
+  const strongMovie = hasStrongMovieSignals({
+    title,
+    englishTitle,
+    url: canonicalUrl,
+    categories: baseMedia.categories,
+  });
+  let resolvedKind = baseMedia.kind || 'movie';
+  let resolvedSeasons = baseMedia.seasons || [];
+  if (resolvedKind === 'series' && strongMovie && baseEpsCount <= 1) {
+    resolvedKind = 'movie';
+    resolvedSeasons = [];
+  }
+  const sanitizedCategories = sanitizeCategoriesForKind(baseMedia.categories, resolvedKind, {
+    title,
+    englishTitle,
+    country: baseMedia.country,
+    language: baseMedia.language,
+    genres: baseMedia.genres,
+  });
+
   return {
     id,
     externalId,
@@ -177,8 +202,8 @@ function buildAdvancedMovieRecordBrowser(
     tagline: cleanStr(baseMedia.tagline || baseMedia.story || title).slice(0, 380),
     year,
     releaseDate: year,
-    kind: baseMedia.kind || 'movie',
-    categories: (baseMedia.categories || ['افلام']).filter(Boolean).slice(0, 10),
+    kind: resolvedKind,
+    categories: sanitizedCategories,
     genres: (baseMedia.genres || ['دراما']).filter(Boolean).slice(0, 10),
     tags: [],
     duration: cleanStr(baseMedia.duration) || '120 دقيقة',
@@ -221,7 +246,7 @@ function buildAdvancedMovieRecordBrowser(
       format: cleanStr(d.format) || 'MP4',
       url: cleanStr(d.url),
     })),
-    seasons: baseMedia.seasons || [],
+    seasons: resolvedSeasons,
   };
 }
 

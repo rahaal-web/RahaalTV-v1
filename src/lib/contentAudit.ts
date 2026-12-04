@@ -2,10 +2,12 @@
 // across movies, series, seasons, episodes, images, and watch servers.
 
 import { MediaItem, MediaKind } from '../types/media';
+import { classifyMediaItemSection } from './catalogClassifier';
 
 export type AuditSeverity = 'critical' | 'warning' | 'info';
 
 export type AuditIssueCategory =
+  | 'wrong_section'
   | 'duplicate'
   | 'missing_media_assets'
   | 'zero_servers'
@@ -234,6 +236,7 @@ export function runCatalogContentAudit(media: MediaItem[]): ContentAuditReport {
   const unhealthyMediaIds = new Set<string>();
 
   const countsByCategory: Record<AuditIssueCategory, number> = {
+    wrong_section: 0,
     duplicate: 0,
     missing_media_assets: 0,
     zero_servers: 0,
@@ -275,6 +278,27 @@ export function runCatalogContentAudit(media: MediaItem[]): ContentAuditReport {
 
   // 2. Per-item inspection
   for (const item of media) {
+    const sectionCheck = classifyMediaItemSection(item);
+    if (sectionCheck.mismatchType) {
+      addFinding({
+        mediaId: item.id,
+        title: item.title,
+        englishTitle: item.englishTitle,
+        kind: item.kind,
+        category: 'wrong_section',
+        severity: sectionCheck.confidence === 'high' ? 'critical' : 'warning',
+        summary:
+          sectionCheck.mismatchType === 'movie_in_series'
+            ? 'فيلم موضوع داخل قسم المسلسلات'
+            : sectionCheck.mismatchType === 'series_in_movie'
+              ? 'مسلسل موضوع داخل قسم الأفلام'
+              : sectionCheck.mismatchType === 'mixed_categories'
+                ? 'تداخل تصنيفات بين الأفلام والمسلسلات'
+                : 'تصنيف قسم غير متطابق',
+        details: sectionCheck.reason,
+      });
+    }
+
     const hasPoster = Boolean((item.poster_url || item.poster || '').trim());
     const hasBackdrop = Boolean((item.backdrop_url || item.backdrop || '').trim());
     if (!hasPoster || !hasBackdrop) {

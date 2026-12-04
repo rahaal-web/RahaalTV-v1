@@ -515,6 +515,7 @@ interface AdminDashboardViewProps {
   onExitDashboard: () => void;
   onPreviewMedia: (item: MediaItem) => void;
   onDeleteStarterItems: (ids: string[]) => void;
+  onUpdateStarterItems?: (items: MediaItem[]) => void;
   onClearAllStarterItems: () => void;
   onRestoreStarterItems: () => void;
   onNotify: (msg: string) => void;
@@ -816,6 +817,7 @@ export function AdminDashboardView({
   onExitDashboard,
   onPreviewMedia,
   onDeleteStarterItems,
+  onUpdateStarterItems,
   onClearAllStarterItems,
   onRestoreStarterItems,
   onNotify,
@@ -2571,6 +2573,26 @@ export function AdminDashboardView({
       onNotify(`تم حذف ${deletedCount} نسخة مكررة من قاعدة بيانات Firestore نهائيًا`);
     } catch (err) {
       onNotify(formatFirestoreWriteError(err, 'تعذر حذف النسخ المكررة'));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleUpdateMediaItems = async (updatedItems: MediaItem[]) => {
+    if (updatedItems.length === 0) return;
+
+    if (!isFirestoreSeeded) {
+      onUpdateStarterItems?.(updatedItems);
+      onNotify(`تم تحديث وتصحيح أقسام ${updatedItems.length} عمل بنجاح`);
+      return;
+    }
+
+    setBusyAction(true);
+    try {
+      const updatedCount = await bulkUpdateMediaInFirestore(updatedItems, activeActorUid);
+      onNotify(`تم تصحيح أقسام ${updatedCount} عمل وحفظها في قاعدة البيانات بنجاح`);
+    } catch (err) {
+      onNotify(formatFirestoreWriteError(err, 'تعذر حفظ تعديلات الأقسام'));
     } finally {
       setBusyAction(false);
     }
@@ -4850,6 +4872,7 @@ export function AdminDashboardView({
                     busyAction={busyAction}
                     onEditMedia={openEditorForExisting}
                     onDeleteMediaIds={handleDeleteMediaIds}
+                    onUpdateMediaItems={handleUpdateMediaItems}
                     onNavigateImages={() => navigateToTab('images')}
                   />
                 )}

@@ -668,6 +668,19 @@
         "storySizePx", "castSizePx", "stripLogoHeightPx", "stripTextSizePx",
         "maxStripItems", "updatedBy", "updatedAt"
       ]
+    },
+    "MediaViews": {
+      "title": "MediaViews",
+      "description": "Public aggregate view/open counter per media item stored in /media_views/{mediaId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mediaId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "views": { "type": "number" },
+        "lastViewedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "mediaId", "views", "lastViewedAtMs", "updatedAt"]
     }
   },
   "firestore": {
@@ -758,6 +771,10 @@
     "/admin_workspace/{docId}": {
       "schema": { "$ref": "#/entities/AdminWorkspaceConfig" },
       "description": "Owner-only admin dashboard appearance and navigation layout configuration."
+    },
+    "/media_views/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaViews" },
+      "description": "Real aggregate open and view counters per media item."
     }
   }
 }

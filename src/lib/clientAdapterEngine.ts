@@ -31,6 +31,10 @@ import {
   parseHtmlToMediaWithHintsBrowser,
   resolveUrlBrowser,
 } from './clientScraper';
+import {
+  hasStrongMovieSignals,
+  sanitizeCategoriesForKind,
+} from './catalogClassifier';
 
 const IGNORED_AD_OR_SOCIAL_HOSTS =
   /(plus\.google\.com|facebook\.com|twitter\.com|x\.com|t\.me|telegram\.me|instagram\.com|pinterest\.com|linkedin\.com|whatsapp\.com|tiktok\.com|reddit\.com|googlesyndication\.com|doubleclick\.net|googletagmanager\.com|google-analytics\.com|adservice\.google|yandex\.ru|histats\.com|addthis\.com|addtoany\.com|sharethis\.com|disqus\.com|cloudflareinsights\.com|popads\.net|propellerads|adsterra|juicyads|exoclick|chaturbate)/i;
@@ -1989,10 +1993,23 @@ export async function executeAdapterScrapeInBrowser(params: {
       seasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
     }
 
-    if (seasons.length > 0) {
+    const totalAdapterEps = seasons.reduce((sum, s) => sum + s.episodes.length, 0);
+    const strongMovie = hasStrongMovieSignals({
+      title: media.title,
+      englishTitle: media.englishTitle,
+      url: effectiveUrl,
+      categories: media.categories,
+    });
+    if (seasons.length > 0 && !(strongMovie && totalAdapterEps <= 1)) {
       media.seasons = seasons;
-      if (media.kind !== 'wrestling') media.kind = 'series';
+      if (media.kind !== 'wrestling' && !strongMovie) {
+        media.kind = 'series';
+      }
+    } else if (strongMovie) {
+      media.seasons = [];
+      media.kind = 'movie';
     }
+    media.categories = sanitizeCategoriesForKind(media.categories, media.kind, media);
 
     const provenanceMap = new Map<
       string,
