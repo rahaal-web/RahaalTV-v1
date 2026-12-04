@@ -25,6 +25,9 @@ import {
   OperationType,
 } from './firebase';
 import { ExecutionPreviewPlan, ParsedAdminCommand } from './localAdminNlp';
+import { removeSourceIndexEntriesApi } from './advancedImporterClient';
+import { getCustomApiBaseUrl } from './clientScraper';
+import { getBuiltInDefaultAuth } from './dbConnectionManager';
 import { MediaItem, MediaKind } from '../types/media';
 
 const STORAGE_ACTIVITY_LOG = 'rahaltv_admin_activity_log';
@@ -470,6 +473,14 @@ export async function executeApprovedPlanInDatabase(params: {
           await bulkSaveMediaToFirestore(remaining, uid);
         }
         deletedCount = targetIds.length;
+      }
+      try {
+        const authUser = getBuiltInDefaultAuth().currentUser;
+        void removeSourceIndexEntriesApi(authUser, targetIds, getCustomApiBaseUrl()).catch(
+          () => undefined
+        );
+      } catch {
+        // ignore if auth unavailable
       }
 
       const undoSnapshot: UndoBatchSnapshot = {

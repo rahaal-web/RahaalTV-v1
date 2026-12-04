@@ -1064,14 +1064,23 @@ export function parseHtmlToMediaWithHintsBrowser(
     }
   });
 
-  // 2. Title (exclude site header/logo chrome h1 tags like "توب سينما TopCinema")
+  // 2. Title (exclude site header/logo chrome h1 tags like "توب سينما TopCinema", allow <article><header><h1>)
   const TITLE_CHROME_EXCLUSION_SEL =
-    'header, nav, footer, aside, .navbar, .topbar, .site-header, .header, .brand, .logo, .site-title, [class*="logo"], [id*="logo"]';
+    'body > header, nav, footer, aside, .navbar, .topbar, .site-header, .main-header, .top-header, .brand, .logo, .Logo--Area, .logo-area, .site-logo, .site-title, [class*="logo"], [class*="Logo"], [id*="logo"], [id*="Logo"]';
+  const CONTENT_CONTAINER_SEL =
+    'main, article, .single-post, .single-content, .post, .movie-info, .MasterSingleMeta, .SingleDetails';
   const pickNonChromeTitle = (selector: string): string => {
     const els = Array.from(doc.querySelectorAll(selector));
     for (const el of els) {
       if (el.closest(TITLE_CHROME_EXCLUSION_SEL)) continue;
-      const cleaned = cleanScrapedItemTitle(cleanText(el.textContent), sourceUrl);
+      const hdr = el.closest('header, .header');
+      if (hdr && !hdr.closest(CONTENT_CONTAINER_SEL)) continue;
+      const rawCandidate =
+        cleanText(el.textContent) ||
+        cleanText(el.getAttribute('content')) ||
+        cleanText(el.getAttribute('title')) ||
+        cleanText(el.getAttribute('data-title'));
+      const cleaned = cleanScrapedItemTitle(rawCandidate, sourceUrl);
       if (cleaned) return cleaned;
     }
     return '';
@@ -1080,7 +1089,7 @@ export function parseHtmlToMediaWithHintsBrowser(
   const ogTitle = cleanText(doc.querySelector('meta[property="og:title"]')?.getAttribute('content'));
   const contentH1Title =
     pickNonChromeTitle(
-      '.single-title, main h1, article h1, .entry-title, [itemprop="name"], .movie-title h1, .title-box h1, .post-title, h1.Title, .InfoBox h1, .Title--Single'
+      '.single-title, main h1, article h1, .entry-title, [itemprop="name"], .movie-title h1, .title-box h1, .post-title, h1.post__name, .post__name, .MasterSingleMeta h1, h1[itemprop="name"], h1.Title, .InfoBox h1, .Title--Single'
     ) || pickNonChromeTitle('h1');
   const docTitle = cleanText(doc.querySelector('title')?.textContent);
 
@@ -2456,12 +2465,33 @@ export function extractListingLinksAndPaginationBrowser(html: string, pageUrl: s
         }
       }
 
-      const cardTitle =
+      const rawCardTitle =
         cleanText(el.getAttribute('title')) ||
-        cleanText(el.querySelector('h2, h3, h4, .title')?.textContent) ||
-        cleanText(parentCard?.querySelector('h2, h3, h4, .title, .ellipsis')?.textContent) ||
+        cleanText(
+          el.querySelector('h1, h2, h3, h4, .title, .Title, .post__name, .Thumb--Title, [itemprop="name"]')
+            ?.textContent
+        ) ||
+        cleanText(el.querySelector('[itemprop="name"]')?.getAttribute('content')) ||
+        cleanText(
+          parentCard?.querySelector(
+            'h1, h2, h3, h4, .title, .Title, .post__name, .Thumb--Title, .ellipsis, [itemprop="name"]'
+          )?.textContent
+        ) ||
+        cleanText(parentCard?.querySelector('[itemprop="name"]')?.getAttribute('content')) ||
         cleanText(matchedImgEl?.getAttribute('alt')) ||
+        cleanText(el.querySelector('img')?.getAttribute('alt')) ||
+        cleanText(parentCard?.querySelector('img')?.getAttribute('alt')) ||
         cleanText(el.textContent);
+      const cleanedCardTitle = cleanScrapedItemTitle(rawCardTitle, cleanHref);
+      const slugFallbackTitle = (() => {
+        try {
+          const seg = decodeURIComponent(new URL(cleanHref).pathname).split('/').filter(Boolean).pop() || '';
+          return cleanScrapedItemTitle(seg.replace(/[-_]+/g, ' '), cleanHref);
+        } catch {
+          return '';
+        }
+      })();
+      const cardTitle = cleanedCardTitle || rawCardTitle || slugFallbackTitle;
 
       const looksLikeCard =
         selector !== 'a[href]' || Boolean(poster) || (cardTitle.length >= 4 && cardTitle.length <= 160);
@@ -2905,12 +2935,12 @@ export async function tryWordPressApiBrowser(
 }
 
 export async function trySitemapDiscoveryBrowser(origin: string, maxItems: number): Promise<string[]> {
-  const candidates = [`${origin}/sitemap.xml`, `${origin}/post-sitemap.xml`];
+  const candidates = [`${origin}/sitemap_index.xml`, `${origin}/sitemap.xml`, `${origin}/post-sitemap.xml`];
   const discovered: string[] = [];
 
   for (const smUrl of candidates) {
     try {
-      const res = await fetchViaBrowserOrCorsRelay(smUrl, 8000);
+      const res = await fetchViaBrowserOrCorsRelay(smUrl, 4500);
       if (!res.ok || !res.text.includes('<loc>')) continue;
       const xmlDoc = new DOMParser().parseFromString(res.text, 'text/xml');
       const nestedSitemaps: string[] = [];

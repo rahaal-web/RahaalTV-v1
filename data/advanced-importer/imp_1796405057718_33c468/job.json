@@ -1,0 +1,65 @@
+{
+  "id": "imp_1796405057718_33c468",
+  "siteTitle": "topcinemaa.here",
+  "sourceUrl": "https://topcinemaa.here/",
+  "discoveryStrategy": "XML Sitemap + Nested Sitemaps",
+  "status": "completed",
+  "discoveryPhase": "done",
+  "config": {
+    "sourceUrl": "https://topcinemaa.here/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 3,
+    "delayMs": 50,
+    "batchSize": 10,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": false
+  },
+  "stats": {
+    "discovered": 5,
+    "queued": 0,
+    "processed": 5,
+    "fetched": 5,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 44332,
+    "itemsPerMinute": 6.8,
+    "etaSeconds": 0,
+    "progressPercent": 100
+  },
+  "createdAt": 1796405057719,
+  "updatedAt": 1796405102051,
+  "logs": [
+    {
+      "id": "log_1796405102051_44mb",
+      "ts": 1796405102051,
+      "level": "success",
+      "message": "اكتملت المهمة: تم جلب 1 عنصر (فاشل: 0، مكرر: 0)."
+    },
+    {
+      "id": "log_1796405083683_9w8v",
+      "ts": 1796405083683,
+      "level": "success",
+      "message": "اكتمل الاكتشاف: تم العثور على 5 رابط فريد."
+    },
+    {
+      "id": "log_1796405083683_3ksl",
+      "ts": 1796405083683,
+      "level": "info",
+      "message": "اكتشاف 5 رابط عبر خرائط الموقع (Sitemap)."
+    },
+    {
+      "id": "log_1796405057719_gfmd",
+      "ts": 1796405057719,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://topcinemaa.here/ (وضع: auto)"
+    }
+  ],
+  "finishedAt": 1796405102051
+}

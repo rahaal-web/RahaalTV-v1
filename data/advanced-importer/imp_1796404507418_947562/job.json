@@ -1,0 +1,52 @@
+{
+  "id": "imp_1796404507418_947562",
+  "siteTitle": "topcinemaa.here",
+  "sourceUrl": "https://topcinemaa.here/",
+  "discoveryStrategy": "XML Sitemap + Nested Sitemaps",
+  "status": "cancelled",
+  "discoveryPhase": "scanning",
+  "config": {
+    "sourceUrl": "https://topcinemaa.here/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 2,
+    "delayMs": 50,
+    "batchSize": 25,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": true
+  },
+  "stats": {
+    "discovered": 5,
+    "queued": 5,
+    "processed": 0,
+    "fetched": 0,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 0,
+    "itemsPerMinute": 0,
+    "etaSeconds": null,
+    "progressPercent": 0
+  },
+  "createdAt": 1796404507419,
+  "updatedAt": 1796404533776,
+  "logs": [
+    {
+      "id": "log_1796404533776_xzu9",
+      "ts": 1796404533776,
+      "level": "info",
+      "message": "اكتشاف 5 رابط عبر خرائط الموقع (Sitemap)."
+    },
+    {
+      "id": "log_1796404507421_te6k",
+      "ts": 1796404507421,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://topcinemaa.here/ (وضع: auto)"
+    }
+  ]
+}

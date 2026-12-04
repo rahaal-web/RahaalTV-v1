@@ -65,10 +65,13 @@ import {
   listImporterJobs,
   loadSourceIndex,
   pauseImporterJob,
+  reconcileJobDuplicatesWithActiveCatalog,
+  removeSourceIndexEntriesByMediaIds,
   resumeImporterJob,
   retryFailedInImporterJob,
   saveSourceIndexEntries,
   streamJobExport,
+  syncSourceIndexWithActiveCatalog,
   updateJobItemsStatus,
   verifyStaffAdminMiddleware,
 } from './server/advancedImporterEngine.ts';
@@ -2617,16 +2620,25 @@ export function parseHtmlToMediaWithHints(
     }
   });
 
-  // 2. Title extraction (ignore header/logo chrome h1 tags such as "توب سينما TopCinema")
+  // 2. Title extraction (ignore header/logo chrome h1 tags such as "توب سينما TopCinema", but allow <article><header><h1>)
   const TITLE_CHROME_EXCLUSION_SEL =
-    'header, nav, footer, aside, .navbar, .topbar, .site-header, .header, .brand, .logo, .site-title, [class*="logo"], [id*="logo"]';
+    'body > header, nav, footer, aside, .navbar, .topbar, .site-header, .main-header, .top-header, .brand, .logo, .Logo--Area, .logo-area, .site-logo, .site-title, [class*="logo"], [class*="Logo"], [id*="logo"], [id*="Logo"]';
+  const CONTENT_CONTAINER_SEL =
+    'main, article, .single-post, .single-content, .post, .movie-info, .MasterSingleMeta, .SingleDetails';
   const pickNonChromeTitleServer = (selector: string): string => {
     let found = '';
     $(selector).each((_, el) => {
       if (found) return;
       const $el = $(el);
       if ($el.closest(TITLE_CHROME_EXCLUSION_SEL).length > 0) return;
-      const cleaned = cleanScrapedItemTitle(cleanText($el.text()), sourceUrl);
+      const $hdr = $el.closest('header, .header');
+      if ($hdr.length > 0 && $hdr.closest(CONTENT_CONTAINER_SEL).length === 0) return;
+      const rawCandidate =
+        cleanText($el.text()) ||
+        cleanText($el.attr('content')) ||
+        cleanText($el.attr('title')) ||
+        cleanText($el.attr('data-title'));
+      const cleaned = cleanScrapedItemTitle(rawCandidate, sourceUrl);
       if (cleaned) found = cleaned;
     });
     return found;
@@ -2635,7 +2647,7 @@ export function parseHtmlToMediaWithHints(
   const ogTitle = cleanText($('meta[property="og:title"]').attr('content'));
   const contentH1Title =
     pickNonChromeTitleServer(
-      '.single-title, main h1, article h1, .entry-title, [itemprop="name"], .movie-title h1, .title-box h1, .post-title, h1.Title, .InfoBox h1, .Title--Single'
+      '.single-title, main h1, article h1, .entry-title, [itemprop="name"], .movie-title h1, .title-box h1, .post-title, h1.post__name, .post__name, .MasterSingleMeta h1, h1[itemprop="name"], h1.Title, .InfoBox h1, .Title--Single'
     ) || pickNonChromeTitleServer('h1');
   const docTitle = cleanText($('title').first().text());
 
@@ -4059,12 +4071,38 @@ function extractListingLinksAndPagination(html: string, pageUrl: string) {
           });
       }
 
-      const cardTitle =
-        cleanText($(el).attr('title')) ||
-        cleanText($(el).find('h2, h3, h4, .title').first().text()) ||
-        cleanText(parentCard.find('h2, h3, h4, .title, .ellipsis').first().text()) ||
+      const fallbackAlt =
         matchedAlt ||
+        cleanText($(el).find('img').first().attr('alt')) ||
+        cleanText(parentCard.find('img').first().attr('alt'));
+      const rawCardTitle =
+        cleanText($(el).attr('title')) ||
+        cleanText(
+          $(el)
+            .find('h1, h2, h3, h4, .title, .Title, .post__name, .Thumb--Title, .ellipsis, [itemprop="name"]')
+            .first()
+            .text()
+        ) ||
+        cleanText($(el).find('[itemprop="name"]').first().attr('content')) ||
+        cleanText(
+          parentCard
+            .find('h1, h2, h3, h4, .title, .Title, .post__name, .Thumb--Title, .ellipsis, [itemprop="name"]')
+            .first()
+            .text()
+        ) ||
+        cleanText(parentCard.find('[itemprop="name"]').first().attr('content')) ||
+        fallbackAlt ||
         cleanText($(el).text());
+      const cleanedCardTitle = cleanScrapedItemTitle(rawCardTitle, cleanHref);
+      const slugCardFallback = (() => {
+        try {
+          const seg = decodeURIComponent(new URL(cleanHref).pathname).split('/').filter(Boolean).pop() || '';
+          return cleanScrapedItemTitle(seg.replace(/[-_]+/g, ' '), cleanHref);
+        } catch {
+          return '';
+        }
+      })();
+      const cardTitle = cleanedCardTitle || rawCardTitle || slugCardFallback;
 
       // Prioritize elements that look like actual media cards
       const looksLikeCard =
@@ -5382,11 +5420,28 @@ function extractListingWithOptionalAdapter(
             const candidate = extractBestImageFromElementServer($, $(imgNode), pageUrl);
             if (candidate) poster = candidate;
           });
-        const cardTitle =
+        const rawCardTitle =
           cleanText($(el).attr('title')) ||
-          cleanText(cardParent.find('h2, h3, h4, .title, .ellipsis').first().text()) ||
-          cleanText($(el).text()) ||
-          'عمل مستورد';
+          cleanText(
+            cardParent
+              .find('h1, h2, h3, h4, .title, .Title, .post__name, .Thumb--Title, .ellipsis, [itemprop="name"]')
+              .first()
+              .text()
+          ) ||
+          cleanText(cardParent.find('[itemprop="name"]').first().attr('content')) ||
+          cleanText(cardParent.find('img').first().attr('alt')) ||
+          cleanText($(el).find('img').first().attr('alt')) ||
+          cleanText($(el).text());
+        const cleanedCardTitle = cleanScrapedItemTitle(rawCardTitle, cleanHref);
+        const slugCardFallback = (() => {
+          try {
+            const seg = decodeURIComponent(new URL(cleanHref).pathname).split('/').filter(Boolean).pop() || '';
+            return cleanScrapedItemTitle(seg.replace(/[-_]+/g, ' '), cleanHref);
+          } catch {
+            return '';
+          }
+        })();
+        const cardTitle = cleanedCardTitle || rawCardTitle || slugCardFallback || 'عمل مستورد';
         customCards.set(cleanHref, {
           url: cleanHref,
           title: cardTitle.slice(0, 180),
@@ -7314,11 +7369,12 @@ async function startServer() {
 
   app.post('/api/advanced-importer/single', verifyStaffAdminMiddleware, async (req, res) => {
     try {
-      const { url, rawHtml, useAdapters, enrichExternalMetadata } = (req.body || {}) as {
+      const { url, rawHtml, useAdapters, enrichExternalMetadata, activeMediaIds } = (req.body || {}) as {
         url?: string;
         rawHtml?: string;
         useAdapters?: boolean;
         enrichExternalMetadata?: boolean;
+        activeMediaIds?: string[];
       };
       const result = await extractSingleMovieAdvanced(
         {
@@ -7332,10 +7388,18 @@ async function startServer() {
       if (!result.ok) {
         return res.status(result.status).json({ ok: false, error: result.error });
       }
+      let activeSet: Set<string> | undefined;
+      if (Array.isArray(activeMediaIds)) {
+        syncSourceIndexWithActiveCatalog(activeMediaIds);
+        activeSet = new Set(
+          activeMediaIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
+        );
+      }
       const duplicateMatch = findSourceIndexDuplicate(
         result.movie.sourceUrl,
         result.movie.externalId,
-        result.movie.imdbId
+        result.movie.imdbId,
+        activeSet
       );
       return res.json({
         ok: true,
@@ -7367,6 +7431,42 @@ async function startServer() {
       return res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'تعذر تحديث فهرس المصادر.',
+      });
+    }
+  });
+
+  app.post('/api/advanced-importer/source-index/remove', verifyStaffAdminMiddleware, (req, res) => {
+    try {
+      const mediaIds = (req.body as { mediaIds?: unknown })?.mediaIds;
+      if (!Array.isArray(mediaIds)) {
+        return res.status(400).json({ ok: false, error: 'يجب إرسال مصفوفة mediaIds.' });
+      }
+      const removed = removeSourceIndexEntriesByMediaIds(
+        mediaIds.map((id) => String(id || '').trim()).filter(Boolean)
+      );
+      return res.json({ ok: true, removed });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر إزالة العناصر المحذوفة من فهرس المصادر.',
+      });
+    }
+  });
+
+  app.post('/api/advanced-importer/source-index/sync', verifyStaffAdminMiddleware, (req, res) => {
+    try {
+      const activeMediaIds = (req.body as { activeMediaIds?: unknown })?.activeMediaIds;
+      if (!Array.isArray(activeMediaIds)) {
+        return res.status(400).json({ ok: false, error: 'يجب إرسال مصفوفة activeMediaIds.' });
+      }
+      const stats = syncSourceIndexWithActiveCatalog(
+        activeMediaIds.map((id) => String(id || '').trim()).filter(Boolean)
+      );
+      return res.json({ ok: true, ...stats });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر مزامنة فهرس المصادر.',
       });
     }
   });
@@ -7439,6 +7539,25 @@ async function startServer() {
     }
     return res.json({ ok: true, job });
   });
+
+  app.post(
+    '/api/advanced-importer/jobs/:jobId/reconcile-duplicates',
+    verifyStaffAdminMiddleware,
+    (req, res) => {
+      const activeMediaIds = (req.body as { activeMediaIds?: unknown })?.activeMediaIds;
+      if (!Array.isArray(activeMediaIds)) {
+        return res.status(400).json({ ok: false, error: 'يجب إرسال مصفوفة activeMediaIds.' });
+      }
+      const out = reconcileJobDuplicatesWithActiveCatalog(
+        String(req.params.jobId || ''),
+        activeMediaIds.map((id) => String(id || '').trim()).filter(Boolean)
+      );
+      if (!out.ok || !out.job) {
+        return res.status(404).json({ ok: false, error: 'لم يتم العثور على المهمة.' });
+      }
+      return res.json({ ok: true, updatedCount: out.updatedCount, job: out.job });
+    }
+  );
 
   app.get('/api/advanced-importer/jobs/:jobId/items', verifyStaffAdminMiddleware, (req, res) => {
     const page = Number(req.query.page || '1');

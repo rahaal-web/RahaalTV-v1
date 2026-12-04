@@ -9,8 +9,11 @@ import {
   getImporterJobBrowser,
   getPaginatedJobItemsBrowser,
   listImporterJobsBrowser,
+  reconcileJobDuplicatesBrowser,
   registerSourceIndexEntriesBrowser,
+  removeSourceIndexEntriesByMediaIdsBrowser,
   startBulkImporterJobBrowser,
+  syncSourceIndexWithActiveCatalogBrowser,
   updateJobItemsStatusBrowser,
 } from './browserAdvancedImporter';
 import type {
@@ -135,6 +138,7 @@ export async function extractSingleMovieApi(params: {
   rawHtml?: string;
   useAdapters?: boolean;
   enrichExternalMetadata?: boolean;
+  activeMediaIds?: string[];
 }): Promise<{
   movie: AdvancedImportedMovie;
   strategy: string;
@@ -147,6 +151,7 @@ export async function extractSingleMovieApi(params: {
       rawHtml: params.rawHtml,
       useAdapters: params.useAdapters,
       enrichExternalMetadata: params.enrichExternalMetadata,
+      activeMediaIds: params.activeMediaIds,
     });
   }
   try {
@@ -159,6 +164,7 @@ export async function extractSingleMovieApi(params: {
         rawHtml: params.rawHtml,
         useAdapters: params.useAdapters,
         enrichExternalMetadata: params.enrichExternalMetadata,
+        activeMediaIds: params.activeMediaIds,
       }),
     });
     const data = await parseJsonResponseSafe<{
@@ -184,6 +190,7 @@ export async function extractSingleMovieApi(params: {
         rawHtml: params.rawHtml,
         useAdapters: params.useAdapters,
         enrichExternalMetadata: params.enrichExternalMetadata,
+        activeMediaIds: params.activeMediaIds,
       });
     }
     throw err;
@@ -246,6 +253,74 @@ export async function registerSourceIndexEntriesApi(
   }
 }
 
+export async function removeSourceIndexEntriesApi(
+  user: User | null,
+  mediaIds: string[],
+  customApiUrl?: string
+): Promise<number> {
+  const cleanIds = (mediaIds || []).map((id) => String(id || '').trim()).filter(Boolean);
+  if (cleanIds.length === 0) return 0;
+  // Always keep browser source index clean even if running against Node backend
+  const browserRemoved = removeSourceIndexEntriesByMediaIdsBrowser(cleanIds);
+  if (!user) return browserRemoved;
+  if (shouldUseBrowserImporter(customApiUrl)) {
+    return browserRemoved;
+  }
+  try {
+    const headers = await getAuthHeaders(user);
+    const res = await fetch(buildApiUrl(customApiUrl, '/api/advanced-importer/source-index/remove'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ mediaIds: cleanIds }),
+    });
+    const data = await parseJsonResponseSafe<{ ok?: boolean; removed?: number }>(
+      res,
+      'تعذر إزالة العناصر المحذوفة من فهرس المصادر.'
+    );
+    return Number(data.removed || 0) + browserRemoved;
+  } catch (err) {
+    if (err instanceof StaticBackendUnavailableError) {
+      staticBackendDetected = true;
+    }
+    return browserRemoved;
+  }
+}
+
+export async function syncSourceIndexWithCatalogApi(
+  user: User | null,
+  activeMediaIds: string[],
+  customApiUrl?: string
+): Promise<{ removed: number; remaining: number }> {
+  assertSignedIn(user);
+  const browserSync = syncSourceIndexWithActiveCatalogBrowser(activeMediaIds);
+  if (shouldUseBrowserImporter(customApiUrl)) {
+    return browserSync;
+  }
+  try {
+    const headers = await getAuthHeaders(user);
+    const res = await fetch(buildApiUrl(customApiUrl, '/api/advanced-importer/source-index/sync'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ activeMediaIds }),
+    });
+    const data = await parseJsonResponseSafe<{
+      ok?: boolean;
+      removed?: number;
+      remaining?: number;
+    }>(res, 'تعذر مزامنة فهرس المصادر مع الكتالوج.');
+    return {
+      removed: Number(data.removed ?? browserSync.removed),
+      remaining: Number(data.remaining ?? browserSync.remaining),
+    };
+  } catch (err) {
+    if (err instanceof StaticBackendUnavailableError) {
+      staticBackendDetected = true;
+      return browserSync;
+    }
+    return browserSync;
+  }
+}
+
 export async function listImporterJobsApi(
   user: User | null,
   customApiUrl?: string
@@ -277,7 +352,7 @@ export async function listImporterJobsApi(
 
 export async function startBulkImporterJobApi(
   user: User | null,
-  config: ImporterJobConfig,
+  config: ImporterJobConfig & { activeMediaIds?: string[] },
   customApiUrl?: string
 ): Promise<ImporterJobSummary> {
   assertSignedIn(user);
@@ -500,6 +575,47 @@ export async function updateJobItemsStatusApi(
       return updateJobItemsStatusBrowser(jobId, updates);
     }
     throw err;
+  }
+}
+
+export async function reconcileJobDuplicatesApi(
+  user: User | null,
+  jobId: string,
+  activeMediaIds: string[],
+  customApiUrl?: string
+): Promise<{ updatedCount: number; job: ImporterJobSummary | null }> {
+  assertSignedIn(user);
+  if (shouldUseBrowserImporter(customApiUrl, jobId)) {
+    return reconcileJobDuplicatesBrowser(jobId, activeMediaIds);
+  }
+  try {
+    const headers = await getAuthHeaders(user);
+    const res = await fetch(
+      buildApiUrl(
+        customApiUrl,
+        `/api/advanced-importer/jobs/${encodeURIComponent(jobId)}/reconcile-duplicates`
+      ),
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ activeMediaIds }),
+      }
+    );
+    const data = await parseJsonResponseSafe<{
+      ok?: boolean;
+      updatedCount?: number;
+      job?: ImporterJobSummary;
+    }>(res, 'تعذر تحديث حالة التكرار للمهمة.');
+    return {
+      updatedCount: Number(data.updatedCount || 0),
+      job: data.ok && data.job ? data.job : null,
+    };
+  } catch (err) {
+    if (err instanceof StaticBackendUnavailableError) {
+      staticBackendDetected = true;
+      return reconcileJobDuplicatesBrowser(jobId, activeMediaIds);
+    }
+    return { updatedCount: 0, job: null };
   }
 }
 

@@ -96,7 +96,7 @@ export const BUILTIN_SITE_PRESETS: BuiltinSitePreset[] = [
     activeOrigin: 'https://anime4up.quest',
     fallbackMirrors: ['https://anime4up.quest/', 'https://anime4up.xyz/', 'https://anime4up.bond/'],
     singleSampleUrl: 'https://anime4up.quest/',
-    bulkSampleUrl: 'https://anime4up.quest/episode/',
+    bulkSampleUrl: 'https://anime4up.quest/',
     status: 'ready_mirror',
     statusLabel: 'يعمل مباشر (مرآة نشطة)',
     notes: 'يحول anime4up.moe المتوقف إلى anime4up.quest ويفك تغليف player.php?url= لكل الجودات.',

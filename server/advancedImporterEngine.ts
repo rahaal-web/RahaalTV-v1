@@ -467,14 +467,59 @@ function extractExtraMovieMetadataFromHtml(
   for (const cat of baseMedia.categories || []) tagsSet.add(cleanStr(cat));
   for (const gen of baseMedia.genres || []) tagsSet.add(cleanStr(gen));
 
-  // Separate Arabic vs English titles accurately
-  const rawH1 = cleanStr($('h1').first().text());
-  const rawOg = cleanStr($('meta[property="og:title"]').attr('content'));
-  const rawTitle = baseMedia.title || rawH1 || rawOg || 'عمل مستورد جديد';
+  // Separate Arabic vs English titles accurately (ignore logo/chrome H1s and read itemprop=name content attrs)
+  const extractNonChromeH1 = (): string => {
+    const selectors = [
+      '.single-title',
+      'main h1',
+      'article h1',
+      '.MasterSingleMeta h1',
+      'h1.post-title',
+      'h1.post__name',
+      '.post-title',
+      '.post__name',
+      'h1.Title',
+      '.Title--Single',
+      'h1[itemprop="name"]',
+      '[itemprop="name"]',
+      'h1',
+    ];
+    const chromeSelector =
+      'nav, footer, aside, .navbar, .topbar, .site-header, .main-header, .top-header, .brand, .logo, .Logo--Area, .logo-area, .site-logo, .site-title, [class*="logo"], [class*="Logo"], [id*="logo"], [id*="Logo"]';
+    for (const sel of selectors) {
+      let picked = '';
+      $(sel).each((_, el) => {
+        if (picked) return;
+        const $el = $(el);
+        if ($el.closest(chromeSelector).length > 0) return;
+        const insideHeader = $el.closest('header, .header');
+        if (
+          insideHeader.length > 0 &&
+          $el.closest('main, article, .single-post, .single-content, .post, .movie-info, .MasterSingleMeta').length === 0
+        ) {
+          return;
+        }
+        const candRaw =
+          cleanStr($el.text()) ||
+          cleanStr($el.attr('content')) ||
+          cleanStr($el.attr('title')) ||
+          cleanStr($el.attr('data-title'));
+        const cleaned = cleanScrapedItemTitle(candRaw, sourceUrl);
+        if (cleaned) picked = cleaned;
+      });
+      if (picked) return picked;
+    }
+    return '';
+  };
+
+  const rawH1 = extractNonChromeH1();
+  const rawOg = cleanScrapedItemTitle(cleanStr($('meta[property="og:title"]').attr('content')), sourceUrl);
+  const cleanedBaseTitle = cleanScrapedItemTitle(cleanStr(baseMedia.title), sourceUrl);
+  const rawTitle = cleanedBaseTitle || rawH1 || rawOg || cleanStr(baseMedia.title) || 'عمل مستورد جديد';
 
   let arabicTitle = rawTitle;
   let englishTitle =
-    cleanStr(baseMedia.englishTitle) ||
+    cleanScrapedItemTitle(cleanStr(baseMedia.englishTitle), sourceUrl) ||
     extractCleanEnglishTitleCandidate(`${rawTitle} ${rawH1} ${rawOg}`) ||
     '';
 
@@ -485,7 +530,13 @@ function extractExtraMovieMetadataFromHtml(
     englishTitle = altEnglishEl.slice(0, 200);
   }
   if (!englishTitle || !/[A-Za-z]{2,}/.test(englishTitle)) {
-    englishTitle = extractCleanEnglishTitleCandidate(sourceUrl.replace(/[-_/]/g, ' ')) || rawTitle;
+    let urlPathText = '';
+    try {
+      urlPathText = decodeURIComponent(new URL(sourceUrl).pathname).replace(/[-_/]+/g, ' ');
+    } catch {
+      urlPathText = '';
+    }
+    englishTitle = extractCleanEnglishTitleCandidate(urlPathText) || rawTitle;
   }
 
   if (!releaseDate && baseMedia.year && /^(19|20)\d{2}$/.test(baseMedia.year)) {
@@ -674,6 +725,30 @@ export function buildAdvancedMovieRecord(
   };
 }
 
+export function isArchiveOrListingRootUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const decodedPath = decodeURIComponent(u.pathname || '/').replace(/\/+$/, '').toLowerCase();
+    if (!decodedPath || decodedPath === '/') return true;
+    if (
+      /^\/(?:movies|films|series|episodes|episode|anime|recent|recently|latest|home|index|watch|tv|wrestling|cartoons|ramadan|shows|songs)(?:\/page\/\d+)?$/i.test(
+        decodedPath
+      )
+    ) {
+      return true;
+    }
+    if (/^\/(?:category|genre|section|tag|taxonomy|collection|archive)\b/i.test(decodedPath)) {
+      return true;
+    }
+    if (/^\/page\/\d+$/i.test(decodedPath)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function extractSingleMovieAdvanced(
   params: {
     url?: string;
@@ -681,6 +756,7 @@ export async function extractSingleMovieAdvanced(
     useAdapters?: boolean;
     enrichExternalMetadata?: boolean;
     skipEpisodeCrawl?: boolean;
+    skipListingFallback?: boolean;
   },
   deps: ImporterEngineDeps
 ): Promise<{ ok: true; movie: AdvancedImportedMovie; strategy: string } | { ok: false; status: number; error: string }> {
@@ -704,6 +780,51 @@ export async function extractSingleMovieAdvanced(
       return { ok: false, status: 403, error: check.error };
     }
     effectiveUrl = check.url.toString();
+
+    // If user clicked a preset site or pasted an archive/listing root (e.g. /movies/, /recently/, /),
+    // automatically resolve the first valid movie/episode card on that listing page.
+    if (!params.skipListingFallback && isArchiveOrListingRootUrl(effectiveUrl)) {
+      try {
+        const listingProbe = await safeFetchRemote(effectiveUrl, deps, 10000);
+        const probeStub = isParkedOrSeizedPage(listingProbe.text, listingProbe.finalUrl || effectiveUrl);
+        if (probeStub.isStub && probeStub.reason === 'seized') {
+          return {
+            ok: false,
+            status: 451,
+            error: 'هذا النطاق مصادَر (ACE) ولا يعرض محتوى أو سيرفرات. استخدم مرآة فعالة أو الصق كود HTML.',
+          };
+        }
+        if (!listingProbe.ok && isCloudflareChallengePage(listingProbe.status, listingProbe.text)) {
+          return {
+            ok: false,
+            status: 403,
+            error: `الموقع محمي بحماية Cloudflare (${listingProbe.status}). يرجى استخدام ميزة "لصق كود HTML" أو Cloudflare Worker لتخطي قيود المتصفح بشكل قانوني.`,
+          };
+        }
+        if (listingProbe.ok && listingProbe.text.length >= 100) {
+          const listingFinalUrl = listingProbe.finalUrl || effectiveUrl;
+          const adapter = useAdapters ? deps.resolveActiveAdapterForUrl(listingFinalUrl) : null;
+          const listing = deps.extractListingWithOptionalAdapter(listingProbe.text, listingFinalUrl, adapter);
+          const firstItem = listing.cards.find(
+            (card) => card.url && !isArchiveOrListingRootUrl(card.url)
+          );
+          if (firstItem?.url) {
+            return extractSingleMovieAdvanced(
+              {
+                url: firstItem.url,
+                useAdapters,
+                enrichExternalMetadata: enrichExternal,
+                skipEpisodeCrawl: params.skipEpisodeCrawl,
+                skipListingFallback: true,
+              },
+              deps
+            );
+          }
+        }
+      } catch {
+        // continue to standard flow
+      }
+    }
 
     if (useAdapters) {
       const adapter = deps.resolveActiveAdapterForUrl(effectiveUrl);
@@ -879,16 +1000,66 @@ export function saveSourceIndexEntries(entries: SourceIndexEntry[]): number {
   return added;
 }
 
+export function removeSourceIndexEntriesByMediaIds(mediaIds: string[]): number {
+  const targetSet = new Set(
+    (mediaIds || []).map((id) => cleanStr(id).toLowerCase()).filter(Boolean)
+  );
+  if (targetSet.size === 0) return 0;
+  const idx = loadSourceIndex();
+  let removed = 0;
+  for (const [key, entry] of Object.entries(idx)) {
+    if (entry?.mediaId && targetSet.has(entry.mediaId.toLowerCase())) {
+      delete idx[key];
+      removed++;
+    }
+  }
+  if (removed > 0) {
+    ensureImporterDir();
+    fs.writeFileSync(SOURCE_INDEX_FILE, JSON.stringify(idx, null, 2), 'utf8');
+  }
+  return removed;
+}
+
+export function syncSourceIndexWithActiveCatalog(activeMediaIds: string[]): {
+  removed: number;
+  remaining: number;
+} {
+  const activeSet = new Set(
+    (activeMediaIds || []).map((id) => cleanStr(id).toLowerCase()).filter(Boolean)
+  );
+  const idx = loadSourceIndex();
+  let removed = 0;
+  for (const [key, entry] of Object.entries(idx)) {
+    const mediaIdLower = cleanStr(entry?.mediaId).toLowerCase();
+    if (!mediaIdLower || !activeSet.has(mediaIdLower)) {
+      delete idx[key];
+      removed++;
+    }
+  }
+  if (removed > 0) {
+    ensureImporterDir();
+    fs.writeFileSync(SOURCE_INDEX_FILE, JSON.stringify(idx, null, 2), 'utf8');
+  }
+  return { removed, remaining: Object.keys(idx).length };
+}
+
 export function findSourceIndexDuplicate(
   sourceUrl: string,
   externalId?: string,
-  imdbId?: string
+  imdbId?: string,
+  activeMediaIdSet?: Set<string>
 ): SourceIndexEntry | null {
+  const isEntryActive = (entry: SourceIndexEntry | undefined): entry is SourceIndexEntry => {
+    if (!entry) return false;
+    if (!activeMediaIdSet) return true;
+    return Boolean(entry.mediaId && activeMediaIdSet.has(entry.mediaId.toLowerCase()));
+  };
   const idx = loadSourceIndex();
   const canon = canonicalizeSourceUrl(sourceUrl);
-  if (canon && idx[canon]) return idx[canon];
+  if (canon && isEntryActive(idx[canon])) return idx[canon];
   if (imdbId || externalId) {
     for (const entry of Object.values(idx)) {
+      if (!isEntryActive(entry)) continue;
       if (imdbId && entry.imdbId && entry.imdbId.toLowerCase() === imdbId.toLowerCase()) {
         return entry;
       }
@@ -920,6 +1091,7 @@ interface ResultIndexRecord {
   englishTitleLower: string;
   year: string;
   savedMediaId?: string;
+  duplicateMatchId?: string;
   byteOffset: number;
   byteLength: number;
 }
@@ -941,6 +1113,7 @@ interface ActiveJobRuntime {
   workerLoopPromise: Promise<void> | null;
   lastRunStartedAt: number | null;
   dirtySummary: boolean;
+  activeMediaIdSet?: Set<string>;
 }
 
 const jobsMap = new Map<string, ActiveJobRuntime>();
@@ -1065,6 +1238,7 @@ function appendResultRecord(runtime: ActiveJobRuntime, record: ImporterJobResult
     englishTitleLower: cleanStr(record.movie?.englishTitle).toLowerCase(),
     year: cleanStr(record.movie?.year),
     savedMediaId: record.savedMediaId,
+    duplicateMatchId: record.duplicateMatchId,
     byteOffset,
     byteLength: buf.length,
   };
@@ -1090,6 +1264,10 @@ function readResultRecordAt(runtime: ActiveJobRuntime, idxRec: ResultIndexRecord
       if (override) {
         parsed.status = override.status;
         if (override.savedMediaId) parsed.savedMediaId = override.savedMediaId;
+        if (override.status === 'ready') {
+          delete parsed.duplicateMatchId;
+          delete parsed.duplicateReason;
+        }
       }
       return parsed;
     } finally {
@@ -1168,6 +1346,7 @@ export function bootstrapPersistedJobsFromDisk() {
                 englishTitleLower: cleanStr(rec.movie?.englishTitle).toLowerCase(),
                 year: cleanStr(rec.movie?.year),
                 savedMediaId: rec.savedMediaId,
+                duplicateMatchId: rec.duplicateMatchId,
                 byteOffset: offset,
                 byteLength: len,
               };
@@ -1335,6 +1514,7 @@ async function discoverUrlsFromSitemaps(
   const visitedSitemaps = new Set<string>();
   const sitemapQueue = Array.from(sitemapCandidates);
   let totalAdded = 0;
+  let consecutiveRootFailures = 0;
 
   while (
     sitemapQueue.length > 0 &&
@@ -1347,8 +1527,18 @@ async function discoverUrlsFromSitemaps(
     if (visitedSitemaps.has(smUrl)) continue;
     visitedSitemaps.add(smUrl);
 
-    const res = await safeFetchRemote(smUrl, deps, 10000).catch(() => null);
-    if (!res || !res.ok || !res.text.includes('<loc>')) continue;
+    const timeoutMs = visitedSitemaps.size <= 4 ? 4500 : 8500;
+    const res = await safeFetchRemote(smUrl, deps, timeoutMs).catch(() => null);
+    if (!res || !res.ok || !res.text.includes('<loc>')) {
+      if (totalAdded === 0 && visitedSitemaps.size <= 4) {
+        consecutiveRootFailures++;
+        if (consecutiveRootFailures >= 2 && sitemapQueue.every((q) => sitemapCandidates.has(q))) {
+          break;
+        }
+      }
+      continue;
+    }
+    consecutiveRootFailures = 0;
 
     const $ = cheerio.load(res.text, { xmlMode: true });
     $('sitemap loc').each((_, el) => {
@@ -1835,7 +2025,12 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
           movie.categories = [config.targetCategory, ...movie.categories].slice(0, 10);
         }
 
-        const dup = findSourceIndexDuplicate(movie.sourceUrl, movie.externalId, movie.imdbId);
+        const dup = findSourceIndexDuplicate(
+          movie.sourceUrl,
+          movie.externalId,
+          movie.imdbId,
+          runtime.activeMediaIdSet
+        );
         const status: ImporterJobItemStatus =
           dup && config.duplicateMode === 'skip' ? 'duplicate' : 'ready';
 
@@ -1916,10 +2111,17 @@ async function runJobPipeline(runtime: ActiveJobRuntime, deps: ImporterEngineDep
 }
 
 export async function createAndStartImporterJob(
-  rawConfig: Partial<ImporterJobConfig>,
+  rawConfig: Partial<ImporterJobConfig> & { activeMediaIds?: string[] },
   deps: ImporterEngineDeps
 ): Promise<{ ok: true; job: ImporterJobSummary } | { ok: false; status: number; error: string }> {
   bootstrapPersistedJobsFromDisk();
+  let activeMediaIdSet: Set<string> | undefined;
+  if (Array.isArray(rawConfig.activeMediaIds)) {
+    syncSourceIndexWithActiveCatalog(rawConfig.activeMediaIds);
+    activeMediaIdSet = new Set(
+      rawConfig.activeMediaIds.map((id) => cleanStr(id).toLowerCase()).filter(Boolean)
+    );
+  }
   const sourceCheck = await validateSafeExternalUrl(String(rawConfig.sourceUrl || ''), deps);
   if (!sourceCheck.ok) {
     return { ok: false, status: 400, error: sourceCheck.error };
@@ -2008,6 +2210,7 @@ export async function createAndStartImporterJob(
     workerLoopPromise: null,
     lastRunStartedAt: null,
     dirtySummary: true,
+    ...(activeMediaIdSet ? { activeMediaIdSet } : {}),
   };
 
   fs.writeFileSync(runtime.urlsFile, '', 'utf8');
@@ -2143,6 +2346,44 @@ export function updateJobItemsStatus(
   }
   flushSummaryToDisk(runtime);
   return runtime.summary;
+}
+
+export function reconcileJobDuplicatesWithActiveCatalog(
+  jobId: string,
+  activeMediaIds: string[]
+): { ok: boolean; updatedCount: number; job?: ImporterJobSummary } {
+  bootstrapPersistedJobsFromDisk();
+  syncSourceIndexWithActiveCatalog(activeMediaIds);
+  const runtime = jobsMap.get(jobId);
+  if (!runtime) return { ok: false, updatedCount: 0 };
+
+  const activeSet = new Set(
+    (activeMediaIds || []).map((id) => cleanStr(id).toLowerCase()).filter(Boolean)
+  );
+  runtime.activeMediaIdSet = activeSet;
+
+  let updatedCount = 0;
+  for (const idxRec of runtime.resultIndex) {
+    const override = runtime.statusOverrides[String(idxRec.seq)];
+    const effStatus = override?.status || idxRec.status;
+    if (effStatus !== 'duplicate') continue;
+
+    let dupMatchId = cleanStr(idxRec.duplicateMatchId).toLowerCase();
+    if (!dupMatchId) {
+      const fullRec = readResultRecordAt(runtime, idxRec);
+      dupMatchId = cleanStr(fullRec?.duplicateMatchId).toLowerCase();
+    }
+    const stillExistsInCatalog = Boolean(dupMatchId && activeSet.has(dupMatchId));
+    if (!stillExistsInCatalog) {
+      runtime.statusOverrides[String(idxRec.seq)] = { status: 'ready' };
+      updatedCount++;
+    }
+  }
+
+  if (updatedCount > 0) {
+    flushSummaryToDisk(runtime);
+  }
+  return { ok: true, updatedCount, job: runtime.summary };
 }
 
 export function deleteImporterJob(jobId: string): boolean {
@@ -2289,6 +2530,10 @@ export async function streamJobExport(
     if (override) {
       rec.status = override.status;
       if (override.savedMediaId) rec.savedMediaId = override.savedMediaId;
+      if (override.status === 'ready') {
+        delete rec.duplicateMatchId;
+        delete rec.duplicateReason;
+      }
     }
     if (statusFilter && statusFilter !== 'all' && rec.status !== statusFilter) continue;
 

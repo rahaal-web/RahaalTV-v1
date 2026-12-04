@@ -1,0 +1,65 @@
+{
+  "id": "imp_1796404532703_0ded81",
+  "siteTitle": "arabseeds.watch",
+  "sourceUrl": "https://arabseeds.watch/recently/",
+  "discoveryStrategy": "WordPress REST API (posts)",
+  "status": "error",
+  "discoveryPhase": "done",
+  "config": {
+    "sourceUrl": "https://arabseeds.watch/recently/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 2,
+    "delayMs": 50,
+    "batchSize": 25,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": true
+  },
+  "stats": {
+    "discovered": 5,
+    "queued": 0,
+    "processed": 3,
+    "fetched": 3,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 25454,
+    "itemsPerMinute": 7.1,
+    "etaSeconds": 17,
+    "progressPercent": 60
+  },
+  "createdAt": 1796404532704,
+  "updatedAt": 1796404558158,
+  "logs": [
+    {
+      "id": "log_1796404558158_d70c",
+      "ts": 1796404558158,
+      "level": "error",
+      "message": "ENOENT: no such file or directory, open '/app/applet/data/advanced-importer/imp_1796404532703_0ded81/results.ndjson'"
+    },
+    {
+      "id": "log_1796404539370_556y",
+      "ts": 1796404539370,
+      "level": "success",
+      "message": "اكتمل الاكتشاف: تم العثور على 5 رابط فريد."
+    },
+    {
+      "id": "log_1796404539370_gney",
+      "ts": 1796404539370,
+      "level": "info",
+      "message": "اكتشاف 5 رابط عبر واجهة WordPress REST API."
+    },
+    {
+      "id": "log_1796404532704_etvk",
+      "ts": 1796404532704,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://arabseeds.watch/recently/ (وضع: auto)"
+    }
+  ],
+  "error": "ENOENT: no such file or directory, open '/app/applet/data/advanced-importer/imp_1796404532703_0ded81/results.ndjson'"
+}

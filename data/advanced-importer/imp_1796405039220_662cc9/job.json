@@ -1,0 +1,46 @@
+{
+  "id": "imp_1796405039220_662cc9",
+  "siteTitle": "arabseeds.watch",
+  "sourceUrl": "https://arabseeds.watch/recently/",
+  "discoveryStrategy": "AUTO",
+  "status": "discovering",
+  "discoveryPhase": "scanning",
+  "config": {
+    "sourceUrl": "https://arabseeds.watch/recently/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 3,
+    "delayMs": 50,
+    "batchSize": 10,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": false
+  },
+  "stats": {
+    "discovered": 0,
+    "queued": 0,
+    "processed": 0,
+    "fetched": 0,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 0,
+    "itemsPerMinute": 0,
+    "etaSeconds": 0,
+    "progressPercent": 0
+  },
+  "createdAt": 1796405039220,
+  "updatedAt": 1796405039222,
+  "logs": [
+    {
+      "id": "log_1796405039222_qjqn",
+      "ts": 1796405039222,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://arabseeds.watch/recently/ (وضع: auto)"
+    }
+  ]
+}

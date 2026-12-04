@@ -1,0 +1,53 @@
+{
+  "id": "imp_1796405137579_525881",
+  "siteTitle": "topcinemaa.here",
+  "sourceUrl": "https://topcinemaa.here/",
+  "discoveryStrategy": "AUTO",
+  "status": "cancelled",
+  "discoveryPhase": "scanning",
+  "config": {
+    "sourceUrl": "https://topcinemaa.here/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 3,
+    "delayMs": 50,
+    "batchSize": 10,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": false
+  },
+  "stats": {
+    "discovered": 0,
+    "queued": 0,
+    "processed": 0,
+    "fetched": 0,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 20037,
+    "itemsPerMinute": 0,
+    "etaSeconds": 0,
+    "progressPercent": 0
+  },
+  "createdAt": 1796405137579,
+  "updatedAt": 1796405158044,
+  "logs": [
+    {
+      "id": "log_1796405157617_tudz",
+      "ts": 1796405157617,
+      "level": "warn",
+      "message": "تم إلغاء المهمة وإيقاف الطابور."
+    },
+    {
+      "id": "log_1796405137580_qzxx",
+      "ts": 1796405137580,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://topcinemaa.here/ (وضع: auto)"
+    }
+  ],
+  "finishedAt": 1796405157617
+}

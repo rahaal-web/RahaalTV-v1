@@ -44,10 +44,12 @@ import {
   getPaginatedJobItemsApi,
   getSavedActiveImporterJobId,
   listImporterJobsApi,
+  reconcileJobDuplicatesApi,
   saveImportedBatchToCatalog,
   saveSingleImportedMovieToCatalog,
   setSavedActiveImporterJobId,
   startBulkImporterJobApi,
+  syncSourceIndexWithCatalogApi,
   updateJobItemsStatusApi,
 } from '../../lib/advancedImporterClient';
 import { formatFirestoreWriteError } from '../../lib/firebase';
@@ -80,6 +82,7 @@ function presetStatusColor(status: BuiltinSitePreset['status']): string {
 interface AdvancedContentImporterPanelProps {
   user: User | null;
   catalog: MediaItem[];
+  catalogReady?: boolean;
   customApiUrl?: string;
   onNotify: (message: string) => void;
 }
@@ -133,6 +136,7 @@ function getStatusLabel(status: ImporterJobSummary['status']): { text: string; c
 export function AdvancedContentImporterPanel({
   user,
   catalog,
+  catalogReady = true,
   customApiUrl,
   onNotify,
 }: AdvancedContentImporterPanelProps) {
@@ -164,6 +168,15 @@ export function AdvancedContentImporterPanel({
   useEffect(() => {
     void refreshSourceIndex();
   }, [refreshSourceIndex]);
+
+  const catalogIdsKey = useMemo(
+    () =>
+      catalog
+        .map((m) => m.id)
+        .sort()
+        .join('|'),
+    [catalog]
+  );
 
   const catalogLookupMaps = useMemo(
     () => buildCatalogLookupMaps(catalog, sourceIndex),
@@ -216,6 +229,7 @@ export function AdvancedContentImporterPanel({
         rawHtml: singleUseHtml ? singleRawHtml : undefined,
         useAdapters: singleUseAdapters,
         enrichExternalMetadata: singleEnrichMetadata,
+        activeMediaIds: catalogReady ? catalog.map((m) => m.id) : undefined,
       });
       setSingleMovie(res.movie);
       setSingleStrategy(res.strategy);
@@ -471,6 +485,44 @@ export function AdvancedContentImporterPanel({
     void loadResultsPage(activeJob.id, resultsPage, resultsPageSize, resultsStatusFilter, resultsSearch);
   }, [user, activeJob?.id, resultsPage, resultsPageSize, resultsStatusFilter, resultsSearch, loadResultsPage]);
 
+  // Automatically sync source-index and reconcile stale duplicate markers whenever catalog items are deleted
+  useEffect(() => {
+    if (!user || !catalogReady) return;
+    let cancelled = false;
+    const activeIds = catalog.map((m) => m.id);
+    (async () => {
+      try {
+        const syncRes = await syncSourceIndexWithCatalogApi(user, activeIds, customApiUrl);
+        if (cancelled) return;
+        if (syncRes.removed > 0) {
+          await refreshSourceIndex();
+        }
+        const currentJobId = activeJobIdRef.current;
+        if (currentJobId) {
+          const recRes = await reconcileJobDuplicatesApi(user, currentJobId, activeIds, customApiUrl);
+          if (cancelled) return;
+          if (recRes.updatedCount > 0 && recRes.job) {
+            setActiveJob(recRes.job);
+            void loadResultsPage(
+              currentJobId,
+              resultsPage,
+              resultsPageSize,
+              resultsStatusFilter,
+              resultsSearch
+            );
+            void loadJobsList();
+          }
+        }
+      } catch {
+        // ignore transient sync failure
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, catalogReady, catalogIdsKey, activeJob?.id, customApiUrl]);
+
   const handleStartBulkJob = async () => {
     if (!user) {
       onNotify('يرجى تسجيل الدخول بحساب مسؤول أولاً.');
@@ -486,7 +538,7 @@ export function AdvancedContentImporterPanel({
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean);
-      const cfg: ImporterJobConfig = {
+      const cfg: ImporterJobConfig & { activeMediaIds?: string[] } = {
         sourceUrl: bulkSourceUrl.trim(),
         sectionUrls,
         discoveryMode: bulkDiscoveryMode,
@@ -498,6 +550,7 @@ export function AdvancedContentImporterPanel({
         targetCategory: bulkTargetCategory.trim(),
         useAdapters: bulkUseAdapters,
         enrichExternalMetadata: bulkEnrichExternal,
+        ...(catalogReady ? { activeMediaIds: catalog.map((m) => m.id) } : {}),
       };
       const job = await startBulkImporterJobApi(user, cfg, customApiUrl);
       setActiveJob(job);
@@ -2264,7 +2317,7 @@ export function AdvancedContentImporterPanel({
                                       ? 'text-[#4CAF50]'
                                       : rec.status === 'failed'
                                         ? 'text-red-400'
-                                        : rec.status === 'duplicate' || dup
+                                        : (rec.status === 'duplicate' && dup) || dup
                                           ? 'text-[#f9c400]'
                                           : rec.status === 'excluded'
                                             ? 'text-white/40'
@@ -2276,7 +2329,9 @@ export function AdvancedContentImporterPanel({
                                     : rec.status === 'failed'
                                       ? 'فشل الجلب'
                                       : rec.status === 'duplicate'
-                                        ? 'مكرر'
+                                        ? dup
+                                          ? 'مكرر'
+                                          : 'جاهز للحفظ'
                                         : rec.status === 'excluded'
                                           ? 'مستبعد'
                                           : dup

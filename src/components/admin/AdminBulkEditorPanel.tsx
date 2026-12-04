@@ -11,6 +11,9 @@ import {
 } from 'lucide-react';
 import { bulkDeleteMediaFromFirestore, bulkSaveMediaToFirestore } from '../../lib/firebase';
 import { appendActivityLog } from '../../lib/adminAssistantDb';
+import { removeSourceIndexEntriesApi } from '../../lib/advancedImporterClient';
+import { getCustomApiBaseUrl } from '../../lib/clientScraper';
+import { getBuiltInDefaultAuth } from '../../lib/dbConnectionManager';
 import { MediaItem, MediaKind } from '../../types/media';
 
 interface AdminBulkEditorPanelProps {
@@ -200,6 +203,12 @@ export function AdminBulkEditorPanel({
         await bulkDeleteMediaFromFirestore(ids);
       } else {
         onDeleteStarterItems(ids);
+      }
+      try {
+        const authUser = getBuiltInDefaultAuth().currentUser;
+        void removeSourceIndexEntriesApi(authUser, ids, getCustomApiBaseUrl()).catch(() => undefined);
+      } catch {
+        // ignore if auth unavailable
       }
       appendActivityLog({
         adminUid,

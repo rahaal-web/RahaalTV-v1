@@ -2348,6 +2348,7 @@ export default function App() {
             adminRole={effectiveAdminRole}
             authLoading={authLoading}
             catalog={activeCatalog}
+            catalogReady={initialMediaLoaded}
             isFirestoreSeeded={isFirestoreSeeded}
             dbConnectionStatus={dbConnectionStatus}
             dbConnectionError={dbConnectionError}

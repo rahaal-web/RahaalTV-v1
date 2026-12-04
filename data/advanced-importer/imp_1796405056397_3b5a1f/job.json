@@ -1,0 +1,65 @@
+{
+  "id": "imp_1796405056397_3b5a1f",
+  "siteTitle": "arabseeds.watch",
+  "sourceUrl": "https://arabseeds.watch/recently/",
+  "discoveryStrategy": "WordPress REST API (posts)",
+  "status": "completed",
+  "discoveryPhase": "done",
+  "config": {
+    "sourceUrl": "https://arabseeds.watch/recently/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 3,
+    "delayMs": 50,
+    "batchSize": 10,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": false
+  },
+  "stats": {
+    "discovered": 5,
+    "queued": 0,
+    "processed": 5,
+    "fetched": 5,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 20439,
+    "itemsPerMinute": 14.7,
+    "etaSeconds": 0,
+    "progressPercent": 100
+  },
+  "createdAt": 1796405056398,
+  "updatedAt": 1796405076841,
+  "logs": [
+    {
+      "id": "log_1796405076841_be5d",
+      "ts": 1796405076841,
+      "level": "success",
+      "message": "اكتملت المهمة: تم جلب 1 عنصر (فاشل: 0، مكرر: 0)."
+    },
+    {
+      "id": "log_1796405063120_izil",
+      "ts": 1796405063120,
+      "level": "success",
+      "message": "اكتمل الاكتشاف: تم العثور على 5 رابط فريد."
+    },
+    {
+      "id": "log_1796405063120_nsvc",
+      "ts": 1796405063120,
+      "level": "info",
+      "message": "اكتشاف 5 رابط عبر واجهة WordPress REST API."
+    },
+    {
+      "id": "log_1796405056402_odc7",
+      "ts": 1796405056402,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://arabseeds.watch/recently/ (وضع: auto)"
+    }
+  ],
+  "finishedAt": 1796405076841
+}

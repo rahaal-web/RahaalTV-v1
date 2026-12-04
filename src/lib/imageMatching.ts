@@ -325,7 +325,7 @@ function stripNoiseFromTitle(raw: string): string {
 }
 
 const KNOWN_SITE_BRAND_TOKEN_PATTERN =
-  '(?:توب\\s*سين?ما|ماي\\s*سيما|وي\\s*سيما|ايجي\\s*بست|إيجي\\s*بست|ايجي\\s*بيست|إيجي\\s*بيست|ايجي\\s*ديد|إيجي\\s*ديد|فاصل\\s*اعلاني|فاصل\\s*إعلاني|اكوام|أكوام|سيما\\s*فور\\s*يو|سيما\\s*ناو|سيما\\s*كلوب|سيما\\s*وبس|عرب\\s*سيد|لاروزا|شاهد\\s*فور\\s*يو|انمي\\s*فور\\s*اب|انمي\\s*لوكس|لودي\\s*نت|دراما\\s*كافيه|موفيز\\s*لاند|topcinema|topcinemaa|mycima|wecima|egybest|egydead|faselhd|akwam|cima4u|cimanow|cimaclub|cimawbas|arabseed|larooza|shahed4u|shahid4u|anime4up|animeluxe|lodynet|dramacafe|govid|movizland)';
+  '(?:توب\\s*سين?ما|ماي\\s*سيما|وي\\s*سيما|ايجي\\s*بست|إيجي\\s*بست|ايجي\\s*بيست|إيجي\\s*بيست|ايجي\\s*ديد|إيجي\\s*ديد|فاصل\\s*اعلاني|فاصل\\s*إعلاني|اكوام|أكوام|سيما\\s*فور\\s*يو|سيما\\s*ناو|سيما\\s*كلوب|سيما\\s*وبس|عرب\\s*سيد|لاروزا|شاهد\\s*فور\\s*يو|انمي\\s*فور\\s*اب|انمي\\s*لوكس|لودي\\s*نت|دراما\\s*كافيه|موفيز\\s*لاند|topcinema|topcinemaa|mycima|wecima|egybest|egydead|faselhd|akwam|cima4u|cimanow|cimaclub|cimawbas|arabseed|arabseeds|arbsd|larooza|shahed4u|shahid4u|anime4up|animeluxe|lodynet|dramacafe|govid|movizland)';
 
 const KNOWN_SITE_BRAND_PHRASES_RE = new RegExp(`^${KNOWN_SITE_BRAND_TOKEN_PATTERN}$`, 'i');
 const KNOWN_SITE_BRAND_GLOBAL_RE = new RegExp(
@@ -400,15 +400,15 @@ export function cleanScrapedItemTitle(rawTitle: string, sourceUrl = ''): string 
     const prev = title;
     title = title
       .replace(
-        /\s*(?:[-|–—/:•]+)\s*(?:مشاهدة|تحميل|أون\s*لاين|اون\s*لاين|بجودة\s*عالية|مترجم|مدبلج|توب\s*سين?ما|ماي\s*سيما|وي\s*سيما|ايجي\s*بست|إيجي\s*بست|ايجي\s*ديد|إيجي\s*ديد|اكوام|أكوام|سيما\s*ناو|سيما\s*فور\s*يو|عرب\s*سيد|لاروزا|انمي\s*لوكس|انمي\s*فور\s*اب|لودي\s*نت|TopCinema|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|Cima4u|ArabSeed|Larooza|AnimeLuxe|Anime4Up|Lodynet).*$/i,
+        /\s*(?:[-|–—/:•]+)\s*(?:مشاهدة|تحميل|أون\s*لاين|اون\s*لاين|بجودة\s*عالية|مترجم|مدبلج|توب\s*سين?ما|ماي\s*سيما|وي\s*سيما|ايجي\s*بست|إيجي\s*بست|ايجي\s*ديد|إيجي\s*ديد|اكوام|أكوام|سيما\s*ناو|سيما\s*فور\s*يو|عرب\s*سيد|لاروزا|انمي\s*لوكس|انمي\s*فور\s*اب|لودي\s*نت|TopCinema|TopCinemaa|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|Cima4u|ArabSeed|ArabSeeds|Larooza|AnimeLuxe|Anime4Up|Lodynet).*$/i,
         ''
       )
       .replace(
-        /^(?:توب\s*سين?ما|ماي\s*سيما|وي\s*سيما|ايجي\s*بست|إيجي\s*بست|ايجي\s*ديد|إيجي\s*ديد|اكوام|أكوام|سيما\s*ناو|سيما\s*فور\s*يو|عرب\s*سيد|لاروزا|انمي\s*لوكس|انمي\s*فور\s*اب|لودي\s*نت|TopCinema|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|Cima4u|ArabSeed|Larooza|AnimeLuxe|Anime4Up|Lodynet)\s*(?:[-|–—/:•]+)\s*/i,
+        /^(?:توب\s*سين?ما|ماي\s*سيما|وي\s*سيما|ايجي\s*بست|إيجي\s*بست|ايجي\s*ديد|إيجي\s*ديد|اكوام|أكوام|سيما\s*ناو|سيما\s*فور\s*يو|عرب\s*سيد|لاروزا|انمي\s*لوكس|انمي\s*فور\s*اب|لودي\s*نت|TopCinema|TopCinemaa|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|Cima4u|ArabSeed|ArabSeeds|Larooza|AnimeLuxe|Anime4Up|Lodynet)\s*(?:[-|–—/:•]+)\s*/i,
         ''
       )
       .replace(
-        /\s*(?:توب\s*سين?ما|ماي\s*سيما|TopCinema|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|ArabSeed|Larooza)\s*$/i,
+        /\s*(?:توب\s*سين?ما|ماي\s*سيما|TopCinema|TopCinemaa|MyCima|WeCima|EgyBest|EgyDead|FaselHD|Akwam|CimaNow|ArabSeed|ArabSeeds|Larooza)\s*$/i,
         ''
       )
       .replace(/\s+/g, ' ')
@@ -428,8 +428,8 @@ export function cleanScrapedItemTitle(rawTitle: string, sourceUrl = ''): string 
  * ignoring technical quality tags (WEB-DL, 1080p, HD, BluRay) and site names (MyCima, FaselHD).
  */
 export function extractCleanEnglishTitleCandidate(rawTitle: string): string {
-  const input = String(rawTitle || '');
-  const segments = input.match(/[A-Za-z0-9][A-Za-z0-9\s:'’.!&+/,\-]*/g) || [];
+  const input = String(rawTitle || '').replace(/https?:\/\/[^\s]+/gi, ' ');
+  const segments = input.match(/[A-Za-z0-9][A-Za-z0-9\s.:'’.!&+/,\-]*/g) || [];
   let best = '';
 
   for (const seg of segments) {
@@ -437,7 +437,10 @@ export function extractCleanEnglishTitleCandidate(rawTitle: string): string {
     if (!cleaned) continue;
     const words = cleaned
       .split(/\s+/)
-      .filter((w) => w && !NOISE_ENGLISH_TOKENS.has(w.toLowerCase().replace(/[^a-z0-9-]/g, '')));
+      .filter((w) => {
+        const key = w.toLowerCase().replace(/[^a-z0-9-]/g, '');
+        return w && !NOISE_ENGLISH_TOKENS.has(key) && key !== 'arabseeds' && key !== 'arbsd';
+      });
     const meaningful = words.join(' ').trim();
     const letterCount = (meaningful.match(/[A-Za-z]/g) || []).length;
     if (letterCount < 2) continue;

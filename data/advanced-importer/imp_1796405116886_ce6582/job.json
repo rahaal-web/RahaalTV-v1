@@ -1,0 +1,72 @@
+{
+  "id": "imp_1796405116886_ce6582",
+  "siteTitle": "arabseeds.watch",
+  "sourceUrl": "https://arabseeds.watch/recently/",
+  "discoveryStrategy": "WordPress REST API (posts)",
+  "status": "error",
+  "discoveryPhase": "done",
+  "config": {
+    "sourceUrl": "https://arabseeds.watch/recently/",
+    "sectionUrls": [],
+    "discoveryMode": "auto",
+    "maxItems": 5,
+    "concurrency": 3,
+    "delayMs": 50,
+    "batchSize": 10,
+    "duplicateMode": "skip",
+    "targetCategory": "",
+    "useAdapters": true,
+    "enrichExternalMetadata": false
+  },
+  "stats": {
+    "discovered": 5,
+    "queued": 0,
+    "processed": 4,
+    "fetched": 4,
+    "saved": 0,
+    "failed": 0,
+    "duplicates": 0,
+    "excluded": 0,
+    "removedNoServers": 0,
+    "activeElapsedMs": 20387,
+    "itemsPerMinute": 11.8,
+    "etaSeconds": 5,
+    "progressPercent": 80
+  },
+  "createdAt": 1796405116886,
+  "updatedAt": 1796405138167,
+  "logs": [
+    {
+      "id": "log_1796405138167_0w05",
+      "ts": 1796405138167,
+      "level": "error",
+      "message": "ENOENT: no such file or directory, open '/app/applet/data/advanced-importer/imp_1796405116886_ce6582/results.ndjson'"
+    },
+    {
+      "id": "log_1796405137274_7tsc",
+      "ts": 1796405137275,
+      "level": "warn",
+      "message": "تم إلغاء المهمة وإيقاف الطابور."
+    },
+    {
+      "id": "log_1796405124107_lafz",
+      "ts": 1796405124107,
+      "level": "success",
+      "message": "اكتمل الاكتشاف: تم العثور على 5 رابط فريد."
+    },
+    {
+      "id": "log_1796405124107_2xm2",
+      "ts": 1796405124107,
+      "level": "info",
+      "message": "اكتشاف 5 رابط عبر واجهة WordPress REST API."
+    },
+    {
+      "id": "log_1796405116887_2hyr",
+      "ts": 1796405116887,
+      "level": "info",
+      "message": "بدء فحص واكتشاف الروابط في https://arabseeds.watch/recently/ (وضع: auto)"
+    }
+  ],
+  "finishedAt": 1796405137274,
+  "error": "ENOENT: no such file or directory, open '/app/applet/data/advanced-importer/imp_1796405116886_ce6582/results.ndjson'"
+}

@@ -198,6 +198,7 @@ import {
   resolveHighResImagesClient,
   upgradeKnownImageUrl,
 } from '../lib/mediaImages';
+import { removeSourceIndexEntriesApi } from '../lib/advancedImporterClient';
 import {
   bulkDeleteMediaFromFirestore,
   bulkSaveMediaToFirestore,
@@ -492,6 +493,7 @@ interface AdminDashboardViewProps {
   adminRole?: AdminPrivilegeRole | null;
   authLoading: boolean;
   catalog: MediaItem[];
+  catalogReady?: boolean;
   isFirestoreSeeded: boolean;
   dbConnectionStatus?: FirestoreConnectionStatus;
   dbConnectionError?: string | null;
@@ -794,6 +796,7 @@ export function AdminDashboardView({
   adminRole,
   authLoading,
   catalog,
+  catalogReady = true,
   isFirestoreSeeded,
   dbConnectionStatus,
   dbConnectionError,
@@ -2472,6 +2475,7 @@ export function AdminDashboardView({
   const handleDeleteMedia = async (id: string) => {
     if (!isFirestoreSeeded) {
       onDeleteStarterItems([id]);
+      void removeSourceIndexEntriesApi(user, [id], customApiUrl).catch(() => undefined);
       setConfirmDeleteId(null);
       setSelectedMediaIds((prev) => prev.filter((itemId) => itemId !== id));
       onNotify('تم حذف العمل المبدئي بنجاح');
@@ -2481,6 +2485,7 @@ export function AdminDashboardView({
     setBusyAction(true);
     try {
       await deleteMediaFromFirestore(id);
+      void removeSourceIndexEntriesApi(user, [id], customApiUrl).catch(() => undefined);
       setConfirmDeleteId(null);
       setSelectedMediaIds((prev) => prev.filter((itemId) => itemId !== id));
       onNotify('تم حذف العمل من قاعدة البيانات نهائيًا');
@@ -2533,6 +2538,7 @@ export function AdminDashboardView({
       } else {
         onDeleteStarterItems(targetIds);
       }
+      void removeSourceIndexEntriesApi(user, targetIds, customApiUrl).catch(() => undefined);
       setSelectedMediaIds((prev) => prev.filter((id) => !targetIds.includes(id)));
       setConfirmBulkDeleteMode(null);
       onNotify(`تم حذف ${targetIds.length} عملًا من المحتوى المبدئي بنجاح`);
@@ -2542,6 +2548,7 @@ export function AdminDashboardView({
     setBusyAction(true);
     try {
       const deletedCount = await bulkDeleteMediaFromFirestore(targetIds);
+      void removeSourceIndexEntriesApi(user, targetIds, customApiUrl).catch(() => undefined);
       if (confirmBulkDeleteMode === 'all') {
         onClearAllStarterItems();
       }
@@ -2561,6 +2568,7 @@ export function AdminDashboardView({
 
     if (!isFirestoreSeeded) {
       onDeleteStarterItems(targetIds);
+      void removeSourceIndexEntriesApi(user, targetIds, customApiUrl).catch(() => undefined);
       setSelectedMediaIds((prev) => prev.filter((id) => !targetIds.includes(id)));
       onNotify(`تم حذف ${targetIds.length} نسخة مكررة من المحتوى المبدئي بنجاح`);
       return;
@@ -2569,6 +2577,7 @@ export function AdminDashboardView({
     setBusyAction(true);
     try {
       const deletedCount = await bulkDeleteMediaFromFirestore(targetIds);
+      void removeSourceIndexEntriesApi(user, targetIds, customApiUrl).catch(() => undefined);
       setSelectedMediaIds((prev) => prev.filter((id) => !targetIds.includes(id)));
       onNotify(`تم حذف ${deletedCount} نسخة مكررة من قاعدة بيانات Firestore نهائيًا`);
     } catch (err) {
@@ -5152,6 +5161,7 @@ export function AdminDashboardView({
                 <AdvancedContentImporterPanel
                   user={user}
                   catalog={catalog}
+                  catalogReady={catalogReady}
                   customApiUrl={customApiUrl}
                   onNotify={onNotify}
                 />
