@@ -14,6 +14,12 @@ export const FALLBACK_BACKDROP = fallbackBackdropImg;
 export function resolveMediaAssetUrl(url: string | undefined | null, fallback = ''): string {
   const clean = String(url || '').trim();
   if (!clean) return fallback;
+  if (/hero_scifi_backdrop_1794813333496/i.test(clean)) {
+    return FALLBACK_BACKDROP;
+  }
+  if (/poster_running_man_1794813333683/i.test(clean)) {
+    return FALLBACK_POSTER;
+  }
   if (clean.startsWith('/src/assets/')) {
     const base = import.meta.env.BASE_URL || '/';
     const normalizedBase = base.endsWith('/') ? base : `${base}/`;

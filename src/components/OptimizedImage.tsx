@@ -58,7 +58,7 @@ const MAX_TRANSIENT_RETRIES = 1;
 const RETRY_DELAY_MS = 350;
 const DECODE_SAFETY_TIMEOUT_MS = 140;
 const REMOTE_LOAD_TIMEOUT_MS = 12_000;
-const LOCAL_LOAD_TIMEOUT_MS = 4_500;
+const LOCAL_LOAD_TIMEOUT_MS = 15_000;
 
 function isRemoteHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
@@ -288,7 +288,7 @@ export function OptimizedImage({
         return;
       }
 
-      if (failingUrl) {
+      if (failingUrl && isRemoteHttpUrl(failingUrl)) {
         markImageUrlFailed(failingUrl);
       }
 
@@ -313,15 +313,17 @@ export function OptimizedImage({
         slot,
         url: failingUrl || src || '',
       });
-      reportClientError({
-        source: 'OptimizedImage',
-        level: 'warn',
-        message: `Failed to load image for slot "${slot}"`,
-        context: {
-          slot,
-          url: failingUrl || String(src || ''),
-        },
-      });
+      if (failingUrl && isRemoteHttpUrl(failingUrl)) {
+        reportClientError({
+          source: 'OptimizedImage',
+          level: 'warn',
+          message: `Failed to load image for slot "${slot}"`,
+          context: {
+            slot,
+            url: failingUrl || String(src || ''),
+          },
+        });
+      }
 
       setLoadState('error');
       if (event) {

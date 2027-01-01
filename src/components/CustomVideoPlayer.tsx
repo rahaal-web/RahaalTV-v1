@@ -601,7 +601,7 @@ export default function CustomVideoPlayer({
         settings: qualityOptions ? ['captions', 'quality', 'speed'] : ['captions', 'speed'],
         seekTime: 10,
         speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
-        quality: qualityOptions,
+        ...(qualityOptions ? { quality: qualityOptions } : {}),
         captions: { active: Boolean(trimmedVtt), update: true, language: 'auto' },
         fullscreen: { enabled: true, fallback: true, iosNative: true },
         keyboard: { focused: false, global: false }, // Handled by unified keyboard/TV remote listener
