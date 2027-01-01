@@ -1288,7 +1288,7 @@ export function PlayerModal({
   const friendlyServerError = getFriendlyServerError(activeFilterEntry);
   const isDashStream = Boolean(finalStreamSrc && /\.mpd(\?|$)/i.test(finalStreamSrc));
   const isDirectVideoFile = Boolean(
-    finalStreamSrc && /\.(mp4|webm|ogg|m4v|mov|m3u8)(\?|$)/i.test(finalStreamSrc)
+    finalStreamSrc && /\.(mp4|webm|ogg|m4v|mov|m3u8)(\?|$|#)/i.test(finalStreamSrc)
   );
   const isYouTubeStream = Boolean(finalStreamSrc && extractYouTubeVideoId(finalStreamSrc));
   const usesCustomPlayer = isDirectVideoFile || isYouTubeStream;

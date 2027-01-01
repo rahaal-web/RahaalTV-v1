@@ -133,8 +133,8 @@ const PLYR_ARABIC_I18N: Plyr.Options['i18n'] = {
   },
 };
 
-const DIRECT_VIDEO_RX = /\.(mp4|webm|ogg|m4v|mov)(\?|$)/i;
-const HLS_VIDEO_RX = /\.m3u8(\?|$)/i;
+const DIRECT_VIDEO_RX = /\.(mp4|webm|ogg|m4v|mov)(\?|$|#)/i;
+const HLS_VIDEO_RX = /\.m3u8(\?|$|#)/i;
 const HLS_MANIFEST_TIMEOUT_MS = 16000;
 const FALLBACK_PROGRESS_KEY = 'rahaltv_player_url_resume_v1';
 
@@ -712,6 +712,28 @@ export default function CustomVideoPlayer({
       videoEl.addEventListener('ended', onEndedEvt);
       videoEl.addEventListener('waiting', onWaitingEvt);
       videoEl.addEventListener('error', onErrorEvt);
+
+      // Handle case where metadata/frame became ready before Plyr attached (e.g. after HLS MANIFEST_PARSED)
+      if (videoEl.readyState >= 1) {
+        applyResumeIfNeeded();
+      }
+      if (videoEl.readyState >= 2 && autoPlay && videoEl.paused) {
+        const playPromise = videoEl.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              if (!cancelled) setAutoplayNeedsTap(false);
+            })
+            .catch((err) => {
+              if (cancelled) return;
+              const name = err instanceof Error ? err.name : '';
+              if (name === 'NotAllowedError') {
+                setAutoplayNeedsTap(true);
+                callbacksRef.current.onAutoplayBlocked?.();
+              }
+            });
+        }
+      }
     };
 
     const saveOnExit = () => {
@@ -738,116 +760,135 @@ export default function CustomVideoPlayer({
         videoEl.canPlayType('application/vnd.apple.mpegurl') !== '' ||
         videoEl.canPlayType('application/x-mpegURL') !== '';
 
-      if (canPlayNativeHls) {
-        videoEl.src = cleanSrc;
-        attachPlyrInstance();
-      } else {
-        hlsManifestTimer = window.setTimeout(() => {
-          failWithMessage('انتهت مهلة تحميل بث الفيديو (HLS). أعد المحاولة أو جرّب سيرفراً آخر.');
-        }, HLS_MANIFEST_TIMEOUT_MS);
+      hlsManifestTimer = window.setTimeout(() => {
+        failWithMessage('انتهت مهلة تحميل بث الفيديو (HLS). أعد المحاولة أو جرّب سيرفراً آخر.');
+      }, HLS_MANIFEST_TIMEOUT_MS);
 
-        void (async () => {
-          try {
-            const { default: Hls } = await import('hls.js');
-            if (cancelled) return;
+      void (async () => {
+        try {
+          const { default: Hls } = await import('hls.js');
+          if (cancelled) return;
 
-            if (!Hls.isSupported()) {
-              if (hlsManifestTimer !== null) window.clearTimeout(hlsManifestTimer);
-              videoEl.src = cleanSrc;
-              attachPlyrInstance();
-              return;
-            }
-
-            const hls = new Hls({
-              enableWorker: true,
-              lowLatencyMode: false,
-            });
-            hlsRef.current = hls as unknown as HlsInstanceLike;
-            hls.loadSource(cleanSrc);
-            hls.attachMedia(videoEl);
-
-            hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-              if (cancelled) return;
-              if (hlsManifestTimer !== null) {
-                window.clearTimeout(hlsManifestTimer);
-                hlsManifestTimer = null;
-              }
-
-              const uniqueHeights = Array.from(
-                new Set(
-                  (data.levels || [])
-                    .map((l) => l.height || 0)
-                    .filter((h) => h > 0)
-                )
-              ).sort((a, b) => b - a);
-
-              const qualityConfig: Plyr.Options['quality'] | undefined =
-                uniqueHeights.length > 0
-                  ? {
-                      default: 0,
-                      options: [0, ...uniqueHeights],
-                      forced: true,
-                      onChange: (newQuality: number) => {
-                        if (!hlsRef.current) return;
-                        if (newQuality === 0) {
-                          hlsRef.current.currentLevel = -1;
-                        } else {
-                          const matchIdx = hlsRef.current.levels.findIndex(
-                            (l) => l.height === newQuality
-                          );
-                          if (matchIdx >= 0) {
-                            hlsRef.current.currentLevel = matchIdx;
-                          }
-                        }
-                      },
-                    }
-                  : undefined;
-
-              const subs = (hls.subtitleTracks || []).map((tr, idx) => ({
-                index: idx,
-                label: tr.name || tr.lang || `ترجمة ${idx + 1}`,
-              }));
-              setHlsSubtitles(subs);
-
-              attachPlyrInstance(qualityConfig);
-            });
-
-            hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_evt, data) => {
-              if (cancelled) return;
-              const subs = (data.subtitleTracks || []).map((tr, idx) => ({
-                index: idx,
-                label: tr.name || tr.lang || `ترجمة ${idx + 1}`,
-              }));
-              setHlsSubtitles(subs);
-            });
-
-            hls.on(Hls.Events.ERROR, (_evt, data) => {
-              if (cancelled || !data.fatal) return;
-              if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveries < 1) {
-                networkRecoveries += 1;
-                hls.startLoad();
-              } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 1) {
-                mediaRecoveries += 1;
-                hls.recoverMediaError();
-              } else {
-                if (hlsManifestTimer !== null) {
-                  window.clearTimeout(hlsManifestTimer);
-                  hlsManifestTimer = null;
-                }
-                hls.destroy();
-                hlsRef.current = null;
-                failWithMessage('تعذر تشغيل بث HLS (.m3u8). قد يكون الرابط منتهياً أو غير متاح.');
-              }
-            });
-          } catch {
+          // Prefer hls.js whenever MSE is supported (quality levels, subtitles, recovery),
+          // and fall back to native HLS src for iPhone / Safari where Hls.isSupported() is false.
+          if (!Hls.isSupported()) {
             if (hlsManifestTimer !== null) {
               window.clearTimeout(hlsManifestTimer);
               hlsManifestTimer = null;
             }
+            if (canPlayNativeHls) {
+              videoEl.src = cleanSrc;
+              attachPlyrInstance();
+            } else {
+              failWithMessage('المتصفح الحالي لا يدعم تشغيل بث HLS (.m3u8).');
+            }
+            return;
+          }
+
+          if (hlsRef.current) {
+            try {
+              hlsRef.current.destroy();
+            } catch {
+              // Ignore destroy error before re-creating instance
+            }
+            hlsRef.current = null;
+          }
+
+          const hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+          });
+          hlsRef.current = hls as unknown as HlsInstanceLike;
+          hls.loadSource(cleanSrc);
+          hls.attachMedia(videoEl);
+
+          hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+            if (cancelled) return;
+            if (hlsManifestTimer !== null) {
+              window.clearTimeout(hlsManifestTimer);
+              hlsManifestTimer = null;
+            }
+
+            const uniqueHeights = Array.from(
+              new Set(
+                (data.levels || [])
+                  .map((l) => l.height || 0)
+                  .filter((h) => h > 0)
+              )
+            ).sort((a, b) => b - a);
+
+            const qualityConfig: Plyr.Options['quality'] | undefined =
+              uniqueHeights.length > 0
+                ? {
+                    default: 0,
+                    options: [0, ...uniqueHeights],
+                    forced: true,
+                    onChange: (newQuality: number) => {
+                      if (!hlsRef.current) return;
+                      if (newQuality === 0) {
+                        hlsRef.current.currentLevel = -1;
+                      } else {
+                        const matchIdx = hlsRef.current.levels.findIndex(
+                          (l) => l.height === newQuality
+                        );
+                        if (matchIdx >= 0) {
+                          hlsRef.current.currentLevel = matchIdx;
+                        }
+                      }
+                    },
+                  }
+                : undefined;
+
+            const subs = (hls.subtitleTracks || []).map((tr, idx) => ({
+              index: idx,
+              label: tr.name || tr.lang || `ترجمة ${idx + 1}`,
+            }));
+            setHlsSubtitles(subs);
+
+            attachPlyrInstance(qualityConfig);
+          });
+
+          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_evt, data) => {
+            if (cancelled) return;
+            const subs = (data.subtitleTracks || []).map((tr, idx) => ({
+              index: idx,
+              label: tr.name || tr.lang || `ترجمة ${idx + 1}`,
+            }));
+            setHlsSubtitles(subs);
+          });
+
+          hls.on(Hls.Events.ERROR, (_evt, data) => {
+            if (cancelled || !data.fatal) return;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveries < 1) {
+              networkRecoveries += 1;
+              hls.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 1) {
+              mediaRecoveries += 1;
+              hls.recoverMediaError();
+            } else {
+              if (hlsManifestTimer !== null) {
+                window.clearTimeout(hlsManifestTimer);
+                hlsManifestTimer = null;
+              }
+              hls.destroy();
+              hlsRef.current = null;
+              failWithMessage('تعذر تشغيل بث HLS (.m3u8). قد يكون الرابط منتهياً أو غير متاح.');
+            }
+          });
+        } catch {
+          if (cancelled) return;
+          if (hlsManifestTimer !== null) {
+            window.clearTimeout(hlsManifestTimer);
+            hlsManifestTimer = null;
+          }
+          if (canPlayNativeHls) {
+            videoEl.src = cleanSrc;
+            attachPlyrInstance();
+          } else {
             failWithMessage('تعذر تهيئة محرك بث HLS في المتصفح.');
           }
-        })();
-      }
+        }
+      })();
     } else {
       videoEl.src = cleanSrc;
       attachPlyrInstance();

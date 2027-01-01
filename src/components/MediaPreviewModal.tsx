@@ -129,7 +129,9 @@ export function MediaPreviewModal({
     : null;
   const activeTestIsPortal = Boolean(activeTestSrc && isLikelyNonVideoWebsiteUrl(activeTestSrc));
   const isDashStream = Boolean(activeTestSrc && /\.mpd(\?|$)/i.test(activeTestSrc));
-  const isDirectVideo = Boolean(activeTestSrc && /\.(mp4|webm|ogg|m3u8)(\?|$)/i.test(activeTestSrc));
+  const isDirectVideo = Boolean(
+    activeTestSrc && /\.(mp4|webm|ogg|m4v|mov|m3u8)(\?|$|#)/i.test(activeTestSrc)
+  );
   const shieldDecision = resolveEffectiveShieldDecision(
     activeTestSrc,
     popupShieldConfig || loadStoredPopupShieldConfig()
