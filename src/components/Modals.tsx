@@ -1,4 +1,4 @@
-import { CSSProperties, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { CSSProperties, FormEvent, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -44,6 +44,7 @@ import {
 } from '../lib/clientScraper';
 import {
   buildTrailerSearchQueryUrl,
+  extractYouTubeVideoId,
   parseTrailerPlaybackUrl,
 } from '../lib/trailerUtils';
 import { resolveDisplayShortUrl } from '../lib/permalink';
@@ -101,6 +102,27 @@ import {
 import { FooterTopic } from './Footer';
 import { OptimizedImage } from './OptimizedImage';
 import { RunningRabbitLoader } from './RunningRabbitLoader';
+
+const CustomVideoPlayer = lazy(() => import('./CustomVideoPlayer'));
+
+function PlayerLazyFallback({ poster }: { poster?: string }) {
+  return (
+    <div className="relative h-full w-full flex items-center justify-center bg-black overflow-hidden">
+      {poster && (
+        <img
+          src={poster}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 h-full w-full object-cover opacity-35"
+        />
+      )}
+      <span
+        className="relative z-10 h-11 w-11 rounded-full border-[3px] border-white/20 animate-spin"
+        style={{ borderTopColor: 'var(--pt-accent, #D92321)' }}
+      />
+    </div>
+  );
+}
 
 function useDialogAccessibility(
   active: boolean,
@@ -447,13 +469,15 @@ export function TrailerModal({
           <div className="rtv-trailer-stage relative aspect-video w-full bg-black overflow-hidden">
           {parsedTrailer ? (
             parsedTrailer.kind === 'video' ? (
-              <video
-                src={parsedTrailer.src}
-                controls
-                autoPlay
-                playsInline
-                className="h-full w-full bg-black"
-              />
+              <Suspense fallback={<PlayerLazyFallback poster={getBackdropUrl(item, 'backdrop_detail')} />}>
+                <CustomVideoPlayer
+                  src={parsedTrailer.src}
+                  poster={getBackdropUrl(item, 'backdrop_detail')}
+                  title={item.trailerLabel || `الإعلان الرسمي: ${item.title}`}
+                  accentColor={theme.accentColor}
+                  autoPlay
+                />
+              </Suspense>
             ) : (
               <iframe
                 key={`${parsedTrailer.src}-${trailerShieldDecision.mode}`}
@@ -1263,8 +1287,11 @@ export function PlayerModal({
   );
   const friendlyServerError = getFriendlyServerError(activeFilterEntry);
   const isDashStream = Boolean(finalStreamSrc && /\.mpd(\?|$)/i.test(finalStreamSrc));
-  const isHlsVideoStream = Boolean(finalStreamSrc && /\.m3u8(\?|$)/i.test(finalStreamSrc));
-  const isDirectVideoFile = Boolean(finalStreamSrc && /\.(mp4|webm|ogg|m3u8)(\?|$)/i.test(finalStreamSrc));
+  const isDirectVideoFile = Boolean(
+    finalStreamSrc && /\.(mp4|webm|ogg|m4v|mov|m3u8)(\?|$)/i.test(finalStreamSrc)
+  );
+  const isYouTubeStream = Boolean(finalStreamSrc && extractYouTubeVideoId(finalStreamSrc));
+  const usesCustomPlayer = isDirectVideoFile || isYouTubeStream;
 
   const attemptVideoAutoplay = useCallback(
     (videoEl: HTMLVideoElement | null, expectedToken: number, serverIdx: number) => {
@@ -1295,26 +1322,7 @@ export function PlayerModal({
     [confirmServerLoadReady, handleServerFaultFailover]
   );
 
-  // Ensure direct <video> triggers autoplay immediately if media metadata/frames are already ready
-  useEffect(() => {
-    if (!item || !isDirectVideoFile || isHlsVideoStream || allServersFailed) return;
-    if (isBlockedHomepageUrl || isActiveServerFaulty) return;
-    const vid = videoElementRef.current;
-    if (vid && vid.readyState >= 2) {
-      attemptVideoAutoplay(vid, attemptTokenRef.current, safeServerIndex);
-    }
-  }, [
-    item?.id,
-    safeServerIndex,
-    finalStreamSrc,
-    playerReloadKey,
-    isDirectVideoFile,
-    isHlsVideoStream,
-    isBlockedHomepageUrl,
-    isActiveServerFaulty,
-    allServersFailed,
-    attemptVideoAutoplay,
-  ]);
+  // (Autoplay, HLS.js, keyboard/TV controls, and resume are handled by lazy-loaded CustomVideoPlayer)
 
   // Automatic load timeout & invalid/DASH/faulty source failover for current server
   useEffect(() => {
@@ -1344,9 +1352,10 @@ export function PlayerModal({
       };
     }
 
-    if (playbackConfirmedRef.current || iframeLoadedRef.current) return;
+    // CustomVideoPlayer handles its own HLS manifest timeout, buffering, and error/retry UI
+    if (usesCustomPlayer || playbackConfirmedRef.current || iframeLoadedRef.current) return;
 
-    const timeoutMs = isDirectVideoFile ? LOAD_TIMEOUT_DIRECT_MS : LOAD_TIMEOUT_IFRAME_MS;
+    const timeoutMs = LOAD_TIMEOUT_IFRAME_MS;
     const timerId = window.setTimeout(() => {
       if (
         attemptTokenRef.current !== currentToken ||
@@ -1386,180 +1395,21 @@ export function PlayerModal({
     handleServerFaultFailover,
   ]);
 
-  // Dynamic HLS (.m3u8) Engine Loader — only fetched when playing an .m3u8 stream on non-native browsers
+  // Keyboard shortcut 'f' for iframe mode (CustomVideoPlayer owns full keyboard/TV remote controls in direct/HLS mode)
   useEffect(() => {
-    const videoEl = videoElementRef.current;
-    setHlsLevels([]);
-    setSelectedHlsLevel(-1);
-    setHlsSubtitles([]);
-    setSelectedHlsSubtitle(-1);
-
-    if (hlsInstanceRef.current) {
-      try {
-        hlsInstanceRef.current.destroy();
-      } catch {
-        // Ignore cleanup errors
-      }
-      hlsInstanceRef.current = null;
-    }
-
-    if (!item || !finalStreamSrc || !isHlsVideoStream || !videoEl) return;
-    if (isBlockedHomepageUrl || isActiveServerFaulty || allServersFailed) return;
-
-    const expectedToken = attemptTokenRef.current;
-    const currentIdx = safeServerIndex;
-
-    // Safari / iOS supports HLS natively
-    if (
-      videoEl.canPlayType('application/vnd.apple.mpegurl') !== '' ||
-      videoEl.canPlayType('application/x-mpegURL') !== ''
-    ) {
-      videoEl.src = finalStreamSrc;
-      return;
-    }
-
-    let cancelled = false;
-    let networkRecoveryCount = 0;
-    let mediaRecoveryCount = 0;
-
-    void (async () => {
-      try {
-        const { default: Hls } = await import('hls.js');
-        if (cancelled || !videoElementRef.current || attemptTokenRef.current !== expectedToken) return;
-        if (!Hls.isSupported()) {
-          videoElementRef.current.src = finalStreamSrc;
-          return;
-        }
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-        });
-        hlsInstanceRef.current = hls;
-        hls.loadSource(finalStreamSrc);
-        hls.attachMedia(videoElementRef.current);
-
-        hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-          if (cancelled || attemptTokenRef.current !== expectedToken) return;
-          const lvls = (data.levels || []).map((lvl, idx) => ({
-            index: idx,
-            label: lvl.height ? `${lvl.height}p` : `جودة ${idx + 1}`,
-          }));
-          setHlsLevels(lvls);
-          const subs = (hls.subtitleTracks || []).map((tr, idx) => ({
-            index: idx,
-            label: tr.name || tr.lang || `ترجمة ${idx + 1}`,
-          }));
-          setHlsSubtitles(subs);
-          confirmServerLoadReady(currentIdx, expectedToken);
-          attemptVideoAutoplay(videoElementRef.current, expectedToken, currentIdx);
-        });
-
-        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_evt, data) => {
-          if (cancelled) return;
-          const subs = (data.subtitleTracks || []).map((tr, idx) => ({
-            index: idx,
-            label: tr.name || tr.lang || `ترجمة ${idx + 1}`,
-          }));
-          setHlsSubtitles(subs);
-        });
-
-        hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (cancelled || !data.fatal || attemptTokenRef.current !== expectedToken) return;
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryCount < 1) {
-            networkRecoveryCount += 1;
-            hls.startLoad();
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryCount < 1) {
-            mediaRecoveryCount += 1;
-            hls.recoverMediaError();
-          } else {
-            hls.destroy();
-            handleServerFaultFailover(currentIdx, 'تعذر تشغيل بث HLS', expectedToken);
-          }
-        });
-      } catch {
-        if (!cancelled && videoElementRef.current && attemptTokenRef.current === expectedToken) {
-          videoElementRef.current.src = finalStreamSrc;
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (hlsInstanceRef.current) {
-        try {
-          hlsInstanceRef.current.destroy();
-        } catch {
-          // Ignore
-        }
-        hlsInstanceRef.current = null;
-      }
-    };
-  }, [
-    item?.id,
-    finalStreamSrc,
-    isHlsVideoStream,
-    isBlockedHomepageUrl,
-    isActiveServerFaulty,
-    allServersFailed,
-    playerReloadKey,
-    safeServerIndex,
-    confirmServerLoadReady,
-    attemptVideoAutoplay,
-    handleServerFaultFailover,
-  ]);
-
-  // Keyboard & Remote Control Player Shortcuts (f = Fullscreen, Space/k = Play/Pause, Arrows = Seek ±10s)
-  useEffect(() => {
-    if (!item) return;
+    if (!item || usesCustomPlayer) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         void handleToggleFullscreen();
-        return;
-      }
-
-      const vid = videoElementRef.current;
-      if (!vid || !isDirectVideoFile) return;
-
-      if (e.key === 'm' || e.key === 'M') {
-        e.preventDefault();
-        vid.muted = !vid.muted;
-        setIsMuted(vid.muted);
-        return;
-      }
-
-      if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
-        if (target === vid || target?.closest('[data-rtv-player-stage="true"]')) {
-          e.preventDefault();
-          if (vid.paused) void vid.play();
-          else vid.pause();
-        }
-      } else if (e.key === 'ArrowRight') {
-        if (target === vid || target?.closest('[data-rtv-player-stage="true"]')) {
-          e.preventDefault();
-          vid.currentTime = Math.min(vid.duration || vid.currentTime + 10, vid.currentTime + 10);
-        }
-      } else if (e.key === 'ArrowLeft') {
-        if (target === vid || target?.closest('[data-rtv-player-stage="true"]')) {
-          e.preventDefault();
-          vid.currentTime = Math.max(0, vid.currentTime - 10);
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, isDirectVideoFile, handleToggleFullscreen]);
-
-  // Keep playbackRate synced cleanly on the direct <video> element
-  useEffect(() => {
-    if (videoElementRef.current) {
-      videoElementRef.current.playbackRate = playbackRate;
-    }
-  }, [playbackRate, finalStreamSrc, playerReloadKey]);
+  }, [item, usesCustomPlayer, handleToggleFullscreen]);
 
   if (!item) return null;
 
@@ -2541,28 +2391,36 @@ export function PlayerModal({
                             </button>
                           )}
                         </div>
-                      ) : isDirectVideoFile ? (
-                        <div data-rtv-player-stage="true" data-rtv-player-controls="true" className="relative h-full w-full bg-black">
-                          <video
-                            ref={videoElementRef}
+                      ) : usesCustomPlayer ? (
+                        <Suspense
+                          fallback={
+                            <PlayerLazyFallback
+                              poster={getBackdropUrl(item, 'backdrop_detail') || getPosterUrl(item)}
+                            />
+                          }
+                        >
+                          <CustomVideoPlayer
                             key={`${safeServerIndex}-${finalStreamSrc}-${playerReloadKey}`}
-                            src={isHlsVideoStream ? undefined : finalStreamSrc}
-                            controls
+                            src={finalStreamSrc}
+                            poster={getBackdropUrl(item, 'backdrop_detail') || getPosterUrl(item)}
+                            title={`${item.title} - ${activeServerLabel}`}
+                            media={item}
+                            userId={userId}
+                            seasonNumber={activeSeasonNumber}
+                            episodeNumber={activeEpisodeNumber}
                             autoPlay
-                            playsInline
-                            muted={isMuted}
-                            crossOrigin={customVttUrl ? 'anonymous' : undefined}
-                            onVolumeChange={(e) => setIsMuted(e.currentTarget.muted)}
-                            onLoadedData={() => {
-                              confirmServerLoadReady(safeServerIndex, attemptTokenRef.current);
-                            }}
-                            onCanPlay={(e) => {
-                              const expectedToken = attemptTokenRef.current;
-                              confirmServerLoadReady(safeServerIndex, expectedToken);
-                              attemptVideoAutoplay(e.currentTarget, expectedToken, safeServerIndex);
-                            }}
-                            onPlay={() => {
-                              setAutoplayBlocked(false);
+                            allowCustomSubtitle={isDirectVideoFile}
+                            accentColor={theme.accentColor}
+                            iframeSandbox={isYouTubeStream ? shieldDecision.sandboxAttr : undefined}
+                            videoRef={videoElementRef}
+                            onTryNextServer={
+                              serversList.length > 1 ? handleSwitchToNextServer : undefined
+                            }
+                            onRetry={handleReloadCurrentServer}
+                            onReportBroken={() => void handleReportBrokenServers()}
+                            isReportSubmitted={isCurrentReportSubmitted}
+                            reportSubmitting={reportSubmitting}
+                            onReady={() => {
                               confirmServerLoadReady(safeServerIndex, attemptTokenRef.current);
                             }}
                             onPlaying={() => {
@@ -2582,206 +2440,30 @@ export function PlayerModal({
                                 flushRecentlyWatched('heartbeat');
                               }
                             }}
-                            onError={() =>
-                              handleServerFaultFailover(
-                                safeServerIndex,
-                                'تعذر تحميل ملف الفيديو',
-                                attemptTokenRef.current
-                              )
-                            }
-                            className="h-full w-full max-w-full block bg-black"
-                          >
-                            {customVttUrl && /^https?:\/\//i.test(customVttUrl.trim()) && (
-                              <track
-                                kind="subtitles"
-                                label="ترجمة مخصصة"
-                                src={customVttUrl.trim()}
-                                default
-                              />
-                            )}
-                          </video>
-
-                          {autoplayBlocked && (
-                            <button
-                              type="button"
-                              aria-label="تشغيل الفيديو"
-                              onClick={() => {
-                                const vid = videoElementRef.current;
-                                if (!vid) return;
-                                userPausedRef.current = false;
-                                setAutoplayBlocked(false);
-                                void vid.play().catch(() => {
-                                  setAutoplayBlocked(true);
-                                });
-                              }}
-                              className="absolute inset-0 z-20 m-auto flex h-16 w-16 items-center justify-center rounded-full bg-black/75 border border-white/30 text-white shadow-2xl backdrop-blur-md hover:scale-105 transition-transform cursor-pointer"
-                            >
-                              <Play className="w-7 h-7 fill-current translate-x-0.5" />
-                            </button>
-                          )}
-
-                          {/* Mobile Double-Tap ±10s Seek Hotzones */}
-                          <div
-                            aria-hidden="true"
-                            onClick={() => handleDirectDoubleTap('left')}
-                            className="lg:hidden absolute inset-y-12 left-0 w-1/4 z-10"
+                            onAutoplayBlocked={() => {
+                              setAutoplayBlocked(true);
+                              confirmServerLoadReady(safeServerIndex, attemptTokenRef.current);
+                            }}
+                            onError={(reason) => {
+                              // Auto-failover if another untried server exists; otherwise keep CustomVideoPlayer error + retry overlay visible
+                              const nextIdx = findNextAvailableServerIndex({
+                                currentIndex: safeServerIndex,
+                                totalServers: serversList.length,
+                                triedIndices: triedServersRef.current,
+                                filterMap: filterMapRef.current,
+                              });
+                              if (serversList.length > 1 && nextIdx !== -1) {
+                                handleServerFaultFailover(
+                                  safeServerIndex,
+                                  reason || 'تعذر تحميل ملف الفيديو',
+                                  attemptTokenRef.current
+                                );
+                              } else {
+                                clearLoadTimeout();
+                              }
+                            }}
                           />
-                          <div
-                            aria-hidden="true"
-                            onClick={() => handleDirectDoubleTap('right')}
-                            className="lg:hidden absolute inset-y-12 right-0 w-1/4 z-10"
-                          />
-
-                          {seekFeedback && (
-                            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-                              <span className="rounded-xl bg-black/80 border border-white/20 px-4 py-2 font-latin text-sm font-black text-[#f9c400]">
-                                {seekFeedback === 'forward' ? '+10s' : '-10s'}
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Direct Video Controls Strip (Speed, HLS Quality, Subtitles, Mute, PiP) */}
-                          <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-                            <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
-                              {hlsLevels.length > 1 && (
-                                <div className="flex items-center gap-1 rounded-lg bg-black/80 border border-white/15 px-2 py-1 text-[10px] font-bold text-white">
-                                  <span>الجودة:</span>
-                                  <select
-                                    value={selectedHlsLevel}
-                                    onChange={(e) => {
-                                      const lvl = Number(e.target.value);
-                                      setSelectedHlsLevel(lvl);
-                                      if (hlsInstanceRef.current) {
-                                        hlsInstanceRef.current.currentLevel = lvl;
-                                      }
-                                    }}
-                                    aria-label="تغيير جودة البث"
-                                    className="bg-transparent text-[#f9c400] font-latin font-black focus:outline-none cursor-pointer"
-                                  >
-                                    <option value={-1} className="bg-[#0c1821] text-white">Auto</option>
-                                    {hlsLevels.map((l) => (
-                                      <option key={l.index} value={l.index} className="bg-[#0c1821] text-white">
-                                        {l.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              )}
-
-                              {hlsSubtitles.length > 0 && (
-                                <div className="flex items-center gap-1 rounded-lg bg-black/80 border border-white/15 px-2 py-1 text-[10px] font-bold text-white">
-                                  <Captions className="w-3 h-3 text-[#f9c400]" />
-                                  <select
-                                    value={selectedHlsSubtitle}
-                                    onChange={(e) => {
-                                      const idx = Number(e.target.value);
-                                      setSelectedHlsSubtitle(idx);
-                                      if (hlsInstanceRef.current) {
-                                        hlsInstanceRef.current.subtitleTrack = idx;
-                                      }
-                                    }}
-                                    aria-label="ترجمة HLS"
-                                    className="bg-transparent text-white font-bold focus:outline-none cursor-pointer"
-                                  >
-                                    <option value={-1} className="bg-[#0c1821] text-white">بدون ترجمة</option>
-                                    {hlsSubtitles.map((s) => (
-                                      <option key={s.index} value={s.index} className="bg-[#0c1821] text-white">
-                                        {s.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              )}
-
-                              <div className="flex items-center gap-1 rounded-lg bg-black/80 border border-white/15 px-2 py-1 text-[10px] font-bold text-white">
-                                <span>السرعة:</span>
-                                <select
-                                  value={playbackRate}
-                                  onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                                  aria-label="سرعة التشغيل"
-                                  className="bg-transparent text-[#f9c400] font-latin font-black focus:outline-none cursor-pointer"
-                                >
-                                  {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
-                                    <option key={rate} value={rate} className="bg-[#0c1821] text-white">
-                                      {rate}x
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 pointer-events-auto">
-                              <button
-                                type="button"
-                                onClick={() => setShowSubtitleInput((v) => !v)}
-                                title="إضافة ملف ترجمة VTT"
-                                aria-label="إضافة ملف ترجمة VTT"
-                                className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border text-white cursor-pointer ${
-                                  showSubtitleInput || customVttUrl
-                                    ? 'bg-[#D92321] border-[#ff5a58]'
-                                    : 'bg-black/80 border-white/15 hover:bg-white/15'
-                                }`}
-                              >
-                                <Captions className="w-3.5 h-3.5" />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const vid = videoElementRef.current;
-                                  const nextMuted = !isMuted;
-                                  setIsMuted(nextMuted);
-                                  if (vid) vid.muted = nextMuted;
-                                }}
-                                title={isMuted ? 'إلغاء كتم الصوت (M)' : 'كتم الصوت (M)'}
-                                aria-label={isMuted ? 'إلغاء كتم الصوت' : 'كتم الصوت'}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/80 border border-white/15 text-white hover:bg-white/15 cursor-pointer"
-                              >
-                                {isMuted ? (
-                                  <VolumeX className="w-3.5 h-3.5 text-[#ff8a88]" />
-                                ) : (
-                                  <Volume2 className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-
-                              {canUsePiP && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleTogglePiP()}
-                                  title="نافذة عائمة (Picture-in-Picture)"
-                                  aria-label="نافذة عائمة"
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/80 border border-white/15 text-white hover:bg-white/15 cursor-pointer"
-                                >
-                                  <PictureInPicture2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {showSubtitleInput && (
-                            <div className="absolute top-12 left-2.5 right-2.5 sm:left-auto sm:w-80 z-30 rounded-xl bg-[#0c1821]/95 border border-white/15 p-2.5 shadow-2xl space-y-1.5">
-                              <div className="flex items-center justify-between text-[11px] font-bold text-white">
-                                <span>رابط ترجمة WebVTT (.vtt)</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setShowSubtitleInput(false)}
-                                  className="text-[#b7c9ef] hover:text-white cursor-pointer"
-                                  aria-label="إغلاق نافذة الترجمة"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                              <input
-                                type="url"
-                                dir="ltr"
-                                value={customVttUrl}
-                                onChange={(e) => setCustomVttUrl(e.target.value)}
-                                placeholder="https://example.com/subtitles.vtt"
-                                className="w-full rounded-lg bg-[#06131c] border border-white/15 px-2.5 py-1.5 font-latin text-[11px] text-white focus:border-[#f9c400] focus:outline-none"
-                              />
-                            </div>
-                          )}
-                        </div>
+                        </Suspense>
                       ) : (
                         <iframe
                           key={`${safeServerIndex}-${finalStreamSrc}-${shieldDecision.mode}-${playerReloadKey}`}

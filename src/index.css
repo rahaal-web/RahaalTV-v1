@@ -1766,4 +1766,122 @@ html[data-rtv-low-spec="true"] .rtv-single-view-enter {
   animation: none !important;
 }
 
+/* ============================================================
+   Custom Dark Cinema Plyr Video Player (.rtv-plyr-shell)
+   ============================================================ */
+.rtv-plyr-shell {
+  --plyr-color-main: var(--rtv-plyr-accent, var(--pt-accent, #d92321));
+  --plyr-video-background: #000000;
+  --plyr-menu-background: rgba(12, 18, 28, 0.96);
+  --plyr-menu-color: #f4f7fb;
+  --plyr-menu-border-color: rgba(255, 255, 255, 0.12);
+  --plyr-menu-radius: 12px;
+  --plyr-tooltip-background: rgba(10, 14, 22, 0.92);
+  --plyr-tooltip-color: #ffffff;
+  --plyr-control-radius: 8px;
+  --plyr-control-spacing: 8px;
+  --plyr-video-control-color: #f8fafc;
+  --plyr-video-control-color-hover: #ffffff;
+  --plyr-video-control-background-hover: var(--rtv-plyr-accent, var(--pt-accent, #d92321));
+  --plyr-range-track-height: 4px;
+  --plyr-range-thumb-height: 13px;
+  --plyr-range-thumb-background: #ffffff;
+  --plyr-range-thumb-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  --plyr-video-progress-buffered-background: rgba(255, 255, 255, 0.25);
+  --plyr-captions-background: rgba(0, 0, 0, 0.78);
+  --plyr-captions-text-color: #ffffff;
+  --plyr-font-family: var(--font-sans, "Tajawal", "Cairo", system-ui, sans-serif);
+}
+
+.rtv-plyr-shell .plyr {
+  width: 100%;
+  height: 100%;
+  background: #000000;
+}
+
+.rtv-plyr-shell .plyr__video-wrapper {
+  width: 100%;
+  height: 100%;
+  background: #000000;
+}
+
+.rtv-plyr-shell .plyr video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000000;
+}
+
+.rtv-plyr-shell .plyr--video .plyr__controls {
+  background: linear-gradient(
+    to top,
+    rgba(6, 9, 14, 0.95) 0%,
+    rgba(6, 9, 14, 0.62) 55%,
+    rgba(6, 9, 14, 0) 100%
+  );
+  padding: 26px 12px 10px;
+  gap: 2px;
+}
+
+.rtv-plyr-shell .plyr__control--overlaid {
+  background: var(--rtv-plyr-accent, var(--pt-accent, #d92321));
+  color: var(--pt-accent-contrast, #ffffff);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  padding: 18px;
+}
+
+.rtv-plyr-shell .plyr__control--overlaid:hover,
+.rtv-plyr-shell .plyr__control--overlaid:focus-visible {
+  background: var(--rtv-plyr-accent, var(--pt-accent, #d92321));
+  filter: brightness(1.1);
+}
+
+.rtv-plyr-shell .plyr__menu__container {
+  direction: rtl;
+  text-align: right;
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.75);
+}
+
+.rtv-plyr-shell .plyr__menu__container .plyr__control {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.rtv-plyr-shell .plyr__time {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.rtv-plyr-shell .plyr__captions {
+  font-family: "Tajawal", "Cairo", system-ui, sans-serif;
+  font-weight: 700;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+  padding-bottom: 18px;
+}
+
+.rtv-plyr-shell .plyr:focus-visible,
+.rtv-plyr-shell .plyr__control:focus-visible {
+  outline: 2px solid var(--rtv-plyr-accent, var(--pt-accent, #d92321));
+  outline-offset: 2px;
+}
+
+@media (max-width: 639px) {
+  .rtv-plyr-shell .plyr--video .plyr__controls {
+    padding: 20px 8px 8px;
+  }
+
+  .rtv-plyr-shell .plyr__volume {
+    display: none;
+  }
+
+  .rtv-plyr-shell .plyr__time--duration {
+    display: none;
+  }
+}
+
+
+
 

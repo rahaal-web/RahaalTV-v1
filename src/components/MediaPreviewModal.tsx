@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -39,6 +39,8 @@ import {
 } from '../lib/popupShield';
 import { HomeCardStyle, MediaItem, PlayerThemeConfig, PopupShieldConfig } from '../types/media';
 import { MovieCard } from './MovieCard';
+
+const CustomVideoPlayer = lazy(() => import('./CustomVideoPlayer'));
 
 interface MediaPreviewModalProps {
   item: MediaItem | null;
@@ -504,7 +506,24 @@ export function MediaPreviewModal({
                                 </p>
                               </div>
                             ) : isDirectVideo ? (
-                              <video src={activeTestSrc} controls autoPlay playsInline className="w-full h-full" />
+                              <Suspense
+                                fallback={
+                                  <div className="h-full w-full flex items-center justify-center bg-black">
+                                    <span
+                                      className="h-9 w-9 rounded-full border-[3px] border-white/20 animate-spin"
+                                      style={{ borderTopColor: 'var(--pt-accent, #D92321)' }}
+                                    />
+                                  </div>
+                                }
+                              >
+                                <CustomVideoPlayer
+                                  src={activeTestSrc}
+                                  poster={getBackdropUrl(item, 'backdrop_detail')}
+                                  title={item.title}
+                                  accentColor={activeTheme.accentColor}
+                                  autoPlay
+                                />
+                              </Suspense>
                             ) : (
                               <iframe
                                 key={`${activeTestSrc}-${shieldDecision.mode}`}
